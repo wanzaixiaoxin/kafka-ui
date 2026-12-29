@@ -248,7 +248,7 @@ pub fn render_paged_table(
                 let w = columns.get(c_idx).map(|c| c.width).unwrap_or(ColWidth::Flex);
                 let wrapped = div()
                     .px_3()
-                    .py(px(4.0))
+                    .py(px(3.0))
                     .overflow_hidden()
                     .flex()
                     .items_center()
@@ -268,15 +268,6 @@ pub fn render_paged_table(
         }
     }
 
-    let body_max_h = (app.viewport_height - 680.0).clamp(170.0, 460.0);
-    let body_viewport = div()
-        .id(format!("{base_id}-body-scroll"))
-        .w_full()
-        .min_w_0()
-        .max_h(px(body_max_h))
-        .overflow_y_scroll()
-        .child(body);
-
     let min_table_w: f32 = columns
         .iter()
         .map(|c| match c.width {
@@ -284,7 +275,7 @@ pub fn render_paged_table(
             ColWidth::Flex => 100.0,
         })
         .sum();
-    let table_w = (app.viewport_width - 268.0).max(min_table_w);
+    let table_w = (app.viewport_width - 256.0).max(min_table_w);
 
     let table_scroll = div()
         .id(format!("{base_id}-tbl-scroll"))
@@ -297,7 +288,7 @@ pub fn render_paged_table(
                 .flex_col()
                 .w(px(table_w))
                 .child(header_row)
-                .child(body_viewport),
+                .child(body),
         );
 
     // Pager bar
@@ -344,7 +335,7 @@ pub fn render_paged_table(
         .justify_between()
         .gap_2()
         .px_2()
-        .pt_3()
+        .pt_2()
         .child(
             div()
                 .flex()
@@ -382,6 +373,70 @@ pub fn render_paged_table(
         .w_full()
         .child(table_scroll)
         .child(pager)
+        .into_any_element()
+}
+
+pub fn render_compact_pager(
+    app: &KafkaApp,
+    cx: &Context<KafkaApp>,
+    base_id: &str,
+    total_items: usize,
+) -> AnyElement {
+    let st = app.tv_state(base_id);
+    let (cur_page, max_page, _, _) = effective_page(&st, total_items);
+    let colors = cx.theme().colors.clone();
+    let view = cx.entity();
+
+    let size_choices = vec![
+        Choice::new("20", format!("20 {}", ch("条/页", "rows/page"))),
+        Choice::new("50", format!("50 {}", ch("条/页", "rows/page"))),
+        Choice::new("100", format!("100 {}", ch("条/页", "rows/page"))),
+        Choice::new("200", format!("200 {}", ch("条/页", "rows/page"))),
+    ];
+    let base_ps = base_id.to_string();
+    let view_ps = view.clone();
+    let size_sel = Select::new(format!("{base_id}-top-psize"), size_choices)
+        .selected(st.page_size.to_string())
+        .size(ControlSize::Sm)
+        .on_change(move |val, _, cx| {
+            let size = val.parse::<usize>().unwrap_or(20);
+            let b = base_ps.clone();
+            view_ps.update(cx, |v, cx| {
+                v.tv_set_page_size(&b, size);
+                cx.notify();
+            });
+        });
+
+    let mk_btn = |id: String, label: &str, disabled: bool, target_page: usize| -> Button {
+        let b = base_id.to_string();
+        let v_btn = view.clone();
+        Button::new(id, label.to_string())
+            .size(ControlSize::Sm)
+            .variant(ButtonVariant::Secondary)
+            .disabled(disabled)
+            .on_click(move |_, _, cx| {
+                let b2 = b.clone();
+                v_btn.update(cx, |v, cx| {
+                    v.tv_set_page(&b2, target_page);
+                    cx.notify();
+                });
+            })
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(div().w(px(118.0)).child(size_sel))
+        .child(mk_btn(format!("{base_id}-top-prev"), ch("上一页", "Prev"), cur_page <= 1, cur_page.saturating_sub(1)))
+        .child(
+            div()
+                .px_1p5()
+                .text_size(px(12.0))
+                .text_color(colors.fg)
+                .child(format!("{cur_page} / {max_page}")),
+        )
+        .child(mk_btn(format!("{base_id}-top-next"), ch("下一页", "Next"), cur_page >= max_page, cur_page + 1))
         .into_any_element()
 }
 
