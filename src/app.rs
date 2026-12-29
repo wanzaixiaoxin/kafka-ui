@@ -11,11 +11,9 @@ use ely_core::feedback::{Toast, ToastViewport, Toaster};
 use ely_core::forms::{InputEvent, TextInput, json_highlights};
 use ely_core::navigation::NavItem;
 use ely_core::primitives::{FocusScope, IconName, Severity};
-use ely_core::theme::{ActiveTheme, Mode, Theme};
-use ely_core::forms::Choice;
-use ely_core::forms::Select;
+use ely_core::theme::{ActiveTheme, ControlSize, Mode, Theme};
 use gpui::{StatefulInteractiveElement,
-    AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use kafka_core::kafka::cluster_service::ClusterOverview;
@@ -191,6 +189,7 @@ pub struct KafkaApp {
     pub(crate) td_part_sel: String,
     pub(crate) modal: ModalState,
     pub(crate) about_open: bool,
+    pub(crate) conn_menu_open: bool,
     pub(crate) notice: Option<(bool, String)>,
     pub(crate) license_pkg_idx: usize,
     pub(crate) pending_modal: Option<ModalState>,
@@ -409,6 +408,7 @@ impl KafkaApp {
             td_part_sel: "all".to_string(),
             modal: ModalState::None,
             about_open: false,
+            conn_menu_open: false,
             notice: None,
             license_pkg_idx: 0,
             pending_modal: None,
@@ -757,6 +757,7 @@ impl KafkaApp {
 
     pub(crate) fn open_topic_detail(&mut self, topic: &str, cx: &mut Context<Self>) {
         self.about_open = false;
+        self.conn_menu_open = false;
         self.topic_detail_tab = "messages".to_string();
         self.td_part_sel = "all".to_string();
         self.tv_reset_page("td_msgs");
@@ -793,6 +794,7 @@ impl KafkaApp {
 
     pub(crate) fn open_group_detail(&mut self, group_id: &str, cx: &mut Context<Self>) {
         self.about_open = false;
+        self.conn_menu_open = false;
         self.group_detail_tab = "offsets".to_string();
         let gid = group_id.to_string();
         self.page = Page::GroupDetail(gid.clone());
@@ -850,6 +852,7 @@ impl KafkaApp {
 
     pub(crate) fn go_back(&mut self, cx: &mut Context<Self>) {
         self.about_open = false;
+        self.conn_menu_open = false;
         self.page = self.return_page.clone().unwrap_or(Page::Dashboard);
         cx.notify();
     }
@@ -967,6 +970,7 @@ impl KafkaApp {
         self.return_page = None;
         self.modal = ModalState::None;
         self.about_open = false;
+        self.conn_menu_open = false;
 
         self.set_input(&self.topic_search, &t.topic_search_text, cx);
         self.set_input(&self.group_search, &t.group_search_text, cx);
@@ -1070,15 +1074,15 @@ impl KafkaApp {
         }
     }
 
-    fn render_cluster_tabbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_topbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let colors = cx.theme().colors.clone();
-        let view = cx.entity();
+        let root_entity = cx.entity();
 
         let mut strip = div()
             .id("cluster-tabs-strip")
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap_1()
             .flex_1()
             .min_w_0()
             .overflow_x_scroll();
@@ -1097,8 +1101,8 @@ impl KafkaApp {
             };
 
             let is_active = idx == self.active_tab_idx;
-            let v_go = view.clone();
-            let v_close = view.clone();
+            let v_go = root_entity.clone();
+            let v_close = root_entity.clone();
 
             strip = strip.child(
                 div()
@@ -1108,9 +1112,10 @@ impl KafkaApp {
                     .rounded_md()
                     .border_1()
                     .border_color(if is_active { colors.accent } else { colors.border })
-                    .bg(if is_active { colors.surface } else { colors.surface })
+                    .bg(if is_active { colors.bg } else { colors.surface })
                     .child(
-                        Button::new(format!("ctab-go-{idx}"), short_text(&label, 22))
+                        Button::new(format!("ctab-go-{idx}"), short_text(&label, 20))
+                            .size(ControlSize::Sm)
                             .variant(if is_active { ButtonVariant::Subtle } else { ButtonVariant::Ghost })
                             .on_click(move |_, _, cx| {
                                 v_go.update(cx, |v, cx| v.switch_cluster_tab(idx, cx));
@@ -1118,6 +1123,7 @@ impl KafkaApp {
                     )
                     .child(
                         Button::new(format!("ctab-close-{idx}"), "×")
+                            .size(ControlSize::Sm)
                             .variant(ButtonVariant::Ghost)
                             .on_click(move |_, _, cx| {
                                 v_close.update(cx, |v, cx| v.close_cluster_tab(idx, cx));
@@ -1126,26 +1132,59 @@ impl KafkaApp {
             );
         }
 
-        let v_manage = view.clone();
-        div()
+        let mut conn_menu_panel = div()
+            .id("conn-menu-panel")
+            .absolute()
+            .top(px(32.0))
+            .right_0()
+            .w(px(248.0))
+            .p_2()
             .flex()
-            .flex_none()
-            .w_full()
-            .h(px(38.0))
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_3()
-            .border_b_1()
+            .flex_col()
+            .gap_1()
+            .rounded_lg()
+            .border_1()
             .border_color(colors.border)
-            .bg(colors.sunken)
-            .child(strip)
+            .bg(colors.overlay)
+            .shadow_md()
+            .occlude();
+
+        if self.connections.is_empty() {
+            conn_menu_panel = conn_menu_panel.child(
+                div().px_2().py_1().text_size(px(12.0)).text_color(colors.fg_muted).child(ch("暂无已保存连接", "No saved connections")),
+            );
+        } else {
+            for c in &self.connections {
+                let cid = c.id.clone();
+                let v_pick = root_entity.clone();
+                conn_menu_panel = conn_menu_panel.child(
+                    Button::new(format!("conn-pick-{}", c.id), c.name.clone())
+                        .variant(ButtonVariant::Ghost)
+                        .full_width()
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Database)
+                        .on_click(move |_, _, cx| {
+                            v_pick.update(cx, |v, cx| {
+                                v.conn_menu_open = false;
+                                v.select_or_open_cluster_tab(&cid, cx);
+                            });
+                        }),
+                );
+            }
+        }
+
+        let v_manage = root_entity.clone();
+        conn_menu_panel = conn_menu_panel
+            .child(div().h(px(1.0)).w_full().bg(colors.border))
             .child(
-                Button::new("ctab-manage-connections", ch("管理连接", "Connections"))
+                Button::new("conn-menu-manage", ch("连接管理…", "Manage connections..."))
                     .variant(ButtonVariant::Ghost)
-                    .icon(IconName::Database)
+                    .full_width()
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Settings)
                     .on_click(move |_, _, cx| {
                         v_manage.update(cx, |v, cx| {
+                            v.conn_menu_open = false;
                             v.about_open = false;
                             v.return_page = None;
                             v.page = Page::Connections;
@@ -1153,6 +1192,160 @@ impl KafkaApp {
                             cx.notify();
                         });
                     }),
+            );
+
+        let v_conn_toggle = root_entity.clone();
+        let conn_menu = div()
+            .relative()
+            .flex_none()
+            .child(
+                Button::new("topbar-open-cluster", ch("打开集群", "Open Cluster"))
+                    .icon(IconName::Plus)
+                    .trailing_icon(IconName::ChevronDown)
+                    .size(ControlSize::Sm)
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(move |_, _, cx| {
+                        v_conn_toggle.update(cx, |v, cx| {
+                            v.conn_menu_open = !v.conn_menu_open;
+                            v.about_open = false;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .children(if self.conn_menu_open {
+                Some(gpui::deferred(conn_menu_panel).with_priority(20))
+            } else {
+                None
+            });
+
+        let logs_label = if self.error_badge_count > 0 {
+            format!("{} ({})", ch("运行日志", "Runtime Logs"), self.error_badge_count)
+        } else {
+            ch("运行日志", "Runtime Logs").to_string()
+        };
+
+        let item_btn = |id: &str, label: String, icon: IconName, on_act: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>| {
+            let v_item = root_entity.clone();
+            Button::new(id.to_string(), label)
+                .variant(ButtonVariant::Ghost)
+                .full_width()
+                .icon(icon)
+                .on_click(move |_, _, cx| {
+                    v_item.update(cx, |v, cx| {
+                        v.about_open = false;
+                        on_act(v, cx);
+                        cx.notify();
+                    });
+                })
+        };
+
+        let menu_panel = div()
+            .id("about-menu-panel")
+            .absolute()
+            .top(px(34.0))
+            .right_0()
+            .w(px(224.0))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.overlay)
+            .shadow_md()
+            .occlude()
+            .child(item_btn("menu-runtime-logs", logs_label, IconName::Bug, Box::new(|v, _cx| {
+                v.return_page = Some(v.page.clone());
+                v.page = Page::Logs;
+                v.logs = v.core.log_service.get_logs();
+                v.error_badge_count = 0;
+            })))
+            .child(item_btn("menu-feedback", tr("意见反馈").to_string(), IconName::MessageSquare, Box::new(|v, _cx| {
+                v.return_page = Some(v.page.clone());
+                v.page = Page::Feedback;
+            })))
+            .child(item_btn("menu-preferences", ch("偏好设置", "Preferences").to_string(), IconName::Settings, Box::new(|v, _cx| {
+                v.return_page = Some(v.page.clone());
+                v.page = Page::Settings;
+            })))
+            .child(div().h(px(1.0)).w_full().bg(colors.border))
+            .child(item_btn("menu-licenses", ch("开源许可声明", "Open Source Licenses").to_string(), IconName::FileJson, Box::new(|v, _cx| {
+                v.modal = ModalState::Licenses;
+            })))
+            .child(item_btn("menu-about-product", ch("关于产品", "About Kafka Client").to_string(), IconName::Info, Box::new(|v, _cx| {
+                v.modal = ModalState::AboutProduct;
+            })));
+
+        let v_about_toggle = root_entity.clone();
+        let about_dropdown = div()
+            .relative()
+            .flex_none()
+            .child(
+                Button::new("hdr-about-btn", ch("关于", "About"))
+                    .icon(IconName::Info)
+                    .trailing_icon(IconName::ChevronDown)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .on_click(move |_, _, cx| {
+                        v_about_toggle.update(cx, |v, cx| {
+                            v.about_open = !v.about_open;
+                            v.conn_menu_open = false;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .children(if self.about_open {
+                Some(gpui::deferred(menu_panel).with_priority(20))
+            } else {
+                None
+            });
+
+        let is_dark = cx.theme().is_dark();
+        let theme_btn = Button::new("hdr-theme", if is_dark { tr("浅色") } else { tr("深色") })
+            .size(ControlSize::Sm)
+            .variant(ButtonVariant::Ghost)
+            .icon(if is_dark { IconName::Sun } else { IconName::Moon })
+            .on_click({
+                let v_theme = root_entity.clone();
+                move |_, _, cx| {
+                    let next_dark = !cx.theme().is_dark();
+                    Theme::set_mode(if next_dark { Mode::Dark } else { Mode::Light }, cx);
+                    v_theme.update(cx, |v, cx| {
+                        v.settings.theme = if next_dark { "dark".into() } else { "light".into() };
+                        let core = v.core.clone();
+                        let s = v.settings.clone();
+                        v.spawn_bg(cx, async move { core.set_settings(s).await }, |_, _, _| {});
+                        v.about_open = false;
+                    });
+                }
+            });
+
+        div()
+            .flex()
+            .flex_none()
+            .w_full()
+            .h(px(42.0))
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .border_b_1()
+            .border_color(colors.border)
+            .bg(colors.surface)
+            .child(strip)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap_2()
+                    .child(conn_menu)
+                    .children(if self.is_active_read_only() {
+                        Some(Badge::new(ch("只读保护", "Read-Only")).tone(Tone::Warning))
+                    } else { None })
+                    .child(theme_btn)
+                    .child(about_dropdown),
             )
             .into_any_element()
     }
@@ -1165,6 +1358,7 @@ impl KafkaApp {
             .on_click(move |_, cx| {
                 view.update(cx, |view, cx| {
                     view.about_open = false;
+                    view.conn_menu_open = false;
                     match id {
                         "dashboard" => {
                             view.page = Page::Dashboard;
@@ -1203,184 +1397,6 @@ impl KafkaApp {
                     cx.notify();
                 });
             })
-    }
-
-    fn render_header(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        let active_name = self.active_conn_id.as_ref().and_then(|id| {
-            self.connections.iter().find(|c| &c.id == id).map(|c| c.name.clone())
-        });
-        let root_entity = cx.entity();
-
-        let switcher = if self.connections.is_empty() {
-            let v_go = root_entity.clone();
-            Button::new("hdr-go-conn", tr("连接管理"))
-                .on_click(move |_, _, cx| {
-                    v_go.update(cx, |v, cx| {
-                        v.page = Page::Connections;
-                        cx.notify();
-                    });
-                })
-                .into_any_element()
-        } else {
-            let choices: Vec<Choice> = self.connections.iter().map(|c| Choice::new(c.id.clone(), c.name.clone())).collect();
-            let v_switch = root_entity.clone();
-            let mut sel = Select::new("header-conn-select", choices)
-                .placeholder(ch("打开/切换集群页签", "Open/switch cluster tab"))
-                .on_change(move |val: &SharedString, _window, cx| {
-                    let id = val.to_string();
-                    v_switch.update(cx, |v, cx| {
-                        v.select_or_open_cluster_tab(&id, cx);
-                    });
-                });
-            if let Some(ref id) = self.active_conn_id {
-                sel = sel.selected(id.clone());
-            }
-            sel.into_any_element()
-        };
-
-        // Controlled lightweight About dropdown panel
-        let v_about_toggle = root_entity.clone();
-
-        let item_btn = |id: &str, label: String, icon: IconName, on_act: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>| {
-            let v_item = root_entity.clone();
-            Button::new(id.to_string(), label)
-                .variant(ButtonVariant::Ghost)
-                .full_width()
-                .icon(icon)
-                .on_click(move |_, _, cx| {
-                    v_item.update(cx, |v, cx| {
-                        v.about_open = false;
-                        on_act(v, cx);
-                        cx.notify();
-                    });
-                })
-        };
-
-        let logs_label = if self.error_badge_count > 0 {
-            format!("{} ({})", ch("运行日志", "Runtime Logs"), self.error_badge_count)
-        } else {
-            ch("运行日志", "Runtime Logs").to_string()
-        };
-
-        let menu_panel = div()
-            .id("about-menu-panel")
-            .absolute()
-            .top(px(46.0))
-            .right_0()
-            .w(px(224.0))
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .rounded_lg()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.overlay)
-            .shadow_md()
-            .occlude()
-            .child(item_btn("menu-runtime-logs", logs_label, IconName::Bug, Box::new(|v, _cx| {
-                v.return_page = Some(v.page.clone());
-                v.page = Page::Logs;
-                v.logs = v.core.log_service.get_logs();
-                v.error_badge_count = 0;
-            })))
-            .child(item_btn("menu-feedback", tr("意见反馈").to_string(), IconName::MessageSquare, Box::new(|v, _cx| {
-                v.return_page = Some(v.page.clone());
-                v.page = Page::Feedback;
-            })))
-            .child(item_btn("menu-preferences", ch("偏好设置", "Preferences").to_string(), IconName::Settings, Box::new(|v, _cx| {
-                v.return_page = Some(v.page.clone());
-                v.page = Page::Settings;
-            })))
-            .child(div().h(px(1.0)).w_full().bg(colors.border))
-            .child(item_btn("menu-licenses", ch("开源许可声明", "Open Source Licenses").to_string(), IconName::FileJson, Box::new(|v, _cx| {
-                v.modal = ModalState::Licenses;
-            })))
-            .child(item_btn("menu-about-product", ch("关于产品", "About Kafka Client").to_string(), IconName::Info, Box::new(|v, _cx| {
-                v.modal = ModalState::AboutProduct;
-            })));
-
-        let about_dropdown = div()
-            .relative()
-            .flex_none()
-            .child(
-                Button::new("hdr-about-btn", ch("关于", "About"))
-                    .icon(IconName::Info)
-                    .trailing_icon(IconName::ChevronDown)
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(move |_, _, cx| {
-                        v_about_toggle.update(cx, |v, cx| {
-                            v.about_open = !v.about_open;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .children(if self.about_open {
-                Some(gpui::deferred(menu_panel).with_priority(20))
-            } else {
-                None
-            });
-
-        let is_dark = cx.theme().is_dark();
-
-        div()
-            .flex()
-            .flex_none()
-            .w_full()
-            .min_h(px(56.0))
-            .items_center()
-            .justify_between()
-            .px_4()
-            .border_b_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(colors.fg)
-                            .child("Kafka Client"),
-                    )
-                    .child(match active_name {
-                        Some(name) => Badge::new(format!("{}: {}", ch("已连接", "Connected"), short_text(&name, 24))).tone(Tone::Success).dot().into_any_element(),
-                        None => Badge::new(tr("未激活连接")).tone(Tone::Neutral).dot().into_any_element(),
-                    })
-                    .children(if self.is_active_read_only() {
-                        Some(Badge::new(ch("只读保护", "Read-Only")).tone(Tone::Warning))
-                    } else { None }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(210.0)).child(switcher))
-                    .child(
-                        Button::new("hdr-theme", if is_dark { tr("浅色") } else { tr("深色") })
-                            .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                            .on_click({
-                                let v_theme = root_entity.clone();
-                                move |_, _, cx| {
-                                    let next_dark = !cx.theme().is_dark();
-                                    Theme::set_mode(if next_dark { Mode::Dark } else { Mode::Light }, cx);
-                                    v_theme.update(cx, |v, cx| {
-                                        v.settings.theme = if next_dark { "dark".into() } else { "light".into() };
-                                        let core = v.core.clone();
-                                        let s = v.settings.clone();
-                                        v.spawn_bg(cx, async move { core.set_settings(s).await }, |_, _, _| {});
-                                        v.about_open = false;
-                                    });
-                                }
-                            }),
-                    )
-                    .child(about_dropdown),
-            )
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1486,8 +1502,7 @@ impl Render for KafkaApp {
                 .size_full()
                 .bg(colors.bg)
                 .text_color(colors.fg)
-                .child(self.render_header(window, cx))
-                .child(self.render_cluster_tabbar(cx))
+                .child(self.render_topbar(window, cx))
                 .child(
                     div()
                         .flex()
