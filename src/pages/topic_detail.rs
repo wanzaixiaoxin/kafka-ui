@@ -1,15 +1,15 @@
-use crate::i18n::ch;
-use ely_core::theme::ActiveTheme;
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::{Input, Switch};
 use ely_core::primitives::Severity;
-use ely_core::tables::Table;
+use ely_core::theme::ActiveTheme;
 use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, px};
 
 use kafka_core::kafka::consumer_service::{ConsumedMessage, FetchMessagesOptions};
 
 use crate::app::KafkaApp;
+use crate::datatable::{cmp_num_str, cmp_text, render_paged_table, ColWidth, Column};
+use crate::i18n::ch;
 use crate::ui_helpers::{labeled_field, muted_hint, parse_timestamp_ms, section_card, short_text};
 use super::{page_scroll, page_title};
 
@@ -25,39 +25,6 @@ pub fn opt_i32(s: &str) -> Option<i32> {
 pub fn opt_i64(s: &str) -> Option<i64> {
     let t = s.trim();
     if t.is_empty() { None } else { t.parse().ok() }
-}
-
-pub fn message_table(prefix: &str, messages: &[ConsumedMessage], max_show: usize, cx: &mut Context<KafkaApp>) -> Table {
-    let view = cx.entity();
-    let mut t = Table::new([
-        ch("时间戳", "Timestamp"),
-        ch("分区", "Partition"),
-        "Offset",
-        "Key",
-        ch("Value 预览", "Value Preview"),
-        ch("操作", "Actions"),
-    ]);
-    for (i, m) in messages.iter().take(max_show).enumerate() {
-        let clone_for_detail = m.clone();
-        let v_det = view.clone();
-        let key_str = m.key.clone().unwrap_or_else(|| "-".to_string());
-        let val_cell = if m.value_base64.is_some() {
-            div().flex().gap_1().child(Badge::new(ch("二进制", "Base64")).tone(Tone::Warning)).child(short_text(&m.value, 60)).into_any_element()
-        } else {
-            div().child(short_text(&m.value, 80)).into_any_element()
-        };
-        t = t.row([
-            div().child(crate::ui_helpers::fmt_ts(m.timestamp)).into_any_element(),
-            div().child(m.partition.to_string()).into_any_element(),
-            div().child(m.offset.clone()).into_any_element(),
-            div().child(short_text(&key_str, 24)).into_any_element(),
-            val_cell,
-            Button::new(format!("{prefix}-msg-{i}"), ch("详情", "Details")).variant(ButtonVariant::Link).on_click(move |_, _, cx| {
-                v_det.update(cx, |v, cx| v.open_message_detail(&clone_for_detail, cx));
-            }).into_any_element(),
-        ]);
-    }
-    t
 }
 
 pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
@@ -86,12 +53,9 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .child(page_title(&format!("Topic: {tname}"))),
         )
         .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(Button::new("td-reload", ch("刷新详情", "Refresh")).on_click(move |_, _, cx| {
-                    v_reload.update(cx, |v, cx| v.open_topic_detail(&t_reload, cx));
-                })),
+            Button::new("td-reload", ch("刷新详情", "Refresh")).on_click(move |_, _, cx| {
+                v_reload.update(cx, |v, cx| v.open_topic_detail(&t_reload, cx));
+            }),
         );
 
     let tab_btn = |id: &'static str, key: &str, label: &str| {
@@ -121,209 +85,166 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
     match app.topic_detail_tab.as_str() {
         "partitions" => {
             if let Some(ref detail) = app.topic_detail {
-                let mut ptable = Table::new([
-                    ch("分区", "Partition"), "Leader", ch("副本", "Replicas"), "ISR",
-                    "Earliest", "Latest", ch("消息数量", "Messages"),
-                ]);
-                for p in &detail.partitions {
+                let mut items: Vec<(i32, i32, String, String, i64, String, String)> = detail.partitions.iter().map(|p| {
                     let off = app.topic_offsets.iter().find(|o| o.partition == p.partition_id);
                     let (low_s, high_s) = off.map(|o| (o.earliest_offset.clone(), o.latest_offset.clone())).unwrap_or_else(|| ("-".into(), "-".into()));
-                    let count_str = match (off, high_s.parse::<i64>(), low_s.parse::<i64>()) {
-                        (Some(_), Ok(h), Ok(l)) => (h - l).to_string(),
-                        _ => "-".to_string(),
+                    let count_n = match (high_s.parse::<i64>(), low_s.parse::<i64>()) {
+                        (Ok(h), Ok(l)) => h - l,
+                        _ => 0,
                     };
-                    ptable = ptable.row([
-                        div().child(p.partition_id.to_string()).into_any_element(),
-                        div().child(p.leader.to_string()).into_any_element(),
-                        div().child(format!("{:?}", p.replicas)).into_any_element(),
-                        div().child(format!("{:?}", p.isr)).into_any_element(),
+                    let count_s = if off.is_some() { count_n.to_string() } else { "-".to_string() };
+                    (p.partition_id, p.leader, low_s, high_s, count_n, count_s, format!("{:?}", p.replicas) + "|" + &format!("{:?}", p.isr))
+                }).collect();
+                let (sb, sd) = app.tv_sort("td_parts", "part", false);
+                items.sort_by(|a, b| {
+                    let ord = match sb.as_str() {
+                        "leader" => a.1.cmp(&b.1),
+                        "low" => cmp_num_str(&a.2, &b.2, false),
+                        "high" => cmp_num_str(&a.3, &b.3, false),
+                        "count" => a.4.cmp(&b.4),
+                        _ => a.0.cmp(&b.0),
+                    };
+                    if sd { ord.reverse() } else { ord }
+                });
+                let total = items.len();
+                let page_items = app.page_slice("td_parts", items);
+                let rows: Vec<Vec<AnyElement>> = page_items.into_iter().map(|(pid, leader, low_s, high_s, _cn, count_s, rep_isr)| {
+                    let mut parts = rep_isr.split('|');
+                    let rep_s = parts.next().unwrap_or("").to_string();
+                    let isr_s = parts.next().unwrap_or("").to_string();
+                    vec![
+                        div().font_weight(gpui::FontWeight::MEDIUM).child(pid.to_string()).into_any_element(),
+                        div().child(leader.to_string()).into_any_element(),
+                        div().child(rep_s).into_any_element(),
+                        div().child(isr_s).into_any_element(),
                         div().child(low_s).into_any_element(),
                         div().child(high_s).into_any_element(),
-                        div().child(count_str).into_any_element(),
-                    ]);
-                }
-                root = root.child(section_card(ch("分区与副本信息", "Partitions & Replicas"), crate::ui_helpers::table_scroll("td-parts-tbl", ptable), cx));
+                        div().child(count_s).into_any_element(),
+                    ]
+                }).collect();
+                let cols = vec![
+                    Column::new(ch("分区", "Partition"), "part", ColWidth::Fixed(90.0)),
+                    Column::new("Leader", "leader", ColWidth::Fixed(90.0)),
+                    Column::new(ch("副本", "Replicas"), "", ColWidth::Fixed(150.0)),
+                    Column::new("ISR", "", ColWidth::Fixed(150.0)),
+                    Column::new("Earliest", "low", ColWidth::Fixed(140.0)),
+                    Column::new("Latest", "high", ColWidth::Fixed(140.0)),
+                    Column::new(ch("消息数量", "Messages"), "count", ColWidth::Flex),
+                ];
+                root = root.child(section_card(ch("分区与副本信息", "Partitions & Replicas"), render_paged_table(app, cx, "td_parts", cols, rows, total, &sb, sd, ch("无分区数据", "No partitions")), cx));
             } else {
                 root = root.child(section_card(ch("分区信息", "Partitions"), muted_hint(ch("正在加载分区元数据…", "Loading partition metadata..."), cx), cx));
             }
         }
         "configs" => {
             let cfg_q = app.td_cfg_search_text.to_lowercase();
-            let filtered: Vec<_> = app.topic_configs.iter().filter(|c| cfg_q.is_empty() || c.name.to_lowercase().contains(&cfg_q)).collect();
-            let mut ctable = Table::new([
-                ch("配置项", "Config"), ch("当前值", "Value"), ch("来源", "Source"), ch("属性", "Flags"),
-            ]);
-            for c in filtered.into_iter().take(200) {
-                ctable = ctable.row([
-                    div().font_weight(gpui::FontWeight::MEDIUM).child(c.name.clone()).into_any_element(),
-                    div().child(short_text(c.value.as_deref().unwrap_or("-"), 80)).into_any_element(),
-                    div().child(c.source.clone()).into_any_element(),
-                    div().child(if c.is_default { Badge::new(ch("默认", "Default")).tone(Tone::Neutral) } else { Badge::new(ch("自定义", "Custom")).tone(Tone::Accent) }).into_any_element(),
-                ]);
-            }
+            let mut filtered: Vec<_> = app.topic_configs.iter().filter(|c| cfg_q.is_empty() || c.name.to_lowercase().contains(&cfg_q)).cloned().collect();
+            let (sb, sd) = app.tv_sort("td_configs", "name", false);
+            filtered.sort_by(|a, b| {
+                let ord = match sb.as_str() {
+                    "value" => cmp_text(a.value.as_deref().unwrap_or(""), b.value.as_deref().unwrap_or(""), false),
+                    "source" => cmp_text(&a.source, &b.source, false),
+                    _ => cmp_text(&a.name, &b.name, false),
+                };
+                if sd { ord.reverse() } else { ord }
+            });
+            let total = filtered.len();
+            let page_items = app.page_slice("td_configs", filtered);
+            let rows: Vec<Vec<AnyElement>> = page_items.into_iter().map(|c| vec![
+                div().font_weight(gpui::FontWeight::MEDIUM).child(c.name.clone()).into_any_element(),
+                div().child(c.value.clone().unwrap_or_else(|| "-".into())).into_any_element(),
+                div().child(c.source.clone()).into_any_element(),
+                div().child(if c.is_default { Badge::new(ch("默认", "Default")).tone(Tone::Neutral) } else { Badge::new(ch("自定义", "Custom")).tone(Tone::Accent) }).into_any_element(),
+            ]).collect();
+            let cols = vec![
+                Column::new(ch("配置项", "Config"), "name", ColWidth::Fixed(280.0)),
+                Column::new(ch("当前值", "Value"), "value", ColWidth::Flex),
+                Column::new(ch("来源", "Source"), "source", ColWidth::Fixed(150.0)),
+                Column::new(ch("属性", "Flags"), "", ColWidth::Fixed(110.0)),
+            ];
             let card = div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(div().w(px(320.0)).child(labeled_field(ch("按名称过滤", "Filter by name"), Input::new(&app.td_cfg_search), cx)))
-                .child(crate::ui_helpers::table_scroll("td-cfgs-tbl", ctable));
-            root = root.child(section_card(ch("Topic 配置（只读）", "Topic Configs (read-only)"), card, cx));
-        }
-        _ => {
-            let v_export_msgs = view.clone();
-            let v_fetch = view.clone();
-            let tn_fetch = topic_name.to_string();
-
-            let mut part_choices = vec![ely_core::forms::Choice::new("all", ch("全部分区", "All partitions"))];
-            if let Some(ref d) = app.topic_detail {
-                for p in &d.partitions {
-                    part_choices.push(ely_core::forms::Choice::new(p.partition_id.to_string(), format!("{} {}", ch("分区", "Partition"), p.partition_id)));
-                }
-            }
-            let part_sel = ely_core::forms::Select::new("td-part-select", part_choices)
-                .selected(app.td_part_sel.clone())
-                .on_change({
-                    let v = view.clone();
-                    move |val, _, cx| v.update(cx, |v, cx| { v.td_part_sel = val.to_string(); cx.notify(); })
-                });
-
-            let export_btn = Button::new("td-export-view", ch("导出本次结果", "Export Results"))
-                .disabled(app.td_messages.is_empty())
-                .on_click(move |_, _, cx| {
-                    let msgs = v_export_msgs.read(cx).td_messages.clone();
-                    v_export_msgs.update(cx, |v, cx| export_messages_jsonl(v, cx, &msgs));
-                });
-
-            let fetch_btn = Button::new("td-fetch-btn", ch("查询消息", "Query"))
-                .primary()
-                .loading(app.td_loading_msgs)
-                .on_click(move |_, _, cx| {
-                    v_fetch.update(cx, |v, cx| {
-                        let off_t = read_text(&v.td_fetch_offset, cx);
-                        let end_t = read_text(&v.td_fetch_end, cx);
-                        let lim_t = read_text(&v.td_fetch_limit, cx);
-                        let key_t = read_text(&v.td_fetch_key, cx);
-                        let val_t = read_text(&v.td_fetch_val, cx);
-                        let ts_t = read_text(&v.td_fetch_ts, cx);
-                        let part_str = v.td_part_sel.clone();
-
-                        let ts_ms = if ts_t.trim().is_empty() { None } else { match parse_timestamp_ms(&ts_t) { Some(x) => Some(x), None => { v.toast(cx, ch("起始时间格式无效", "Invalid start time"), Severity::Warning); return; } } };
-                        let limit = opt_i64(&lim_t).unwrap_or(50).max(1) as u32;
-                        let opts = FetchMessagesOptions {
-                            topic: tn_fetch.clone(),
-                            partition: if part_str == "all" { None } else { opt_i32(&part_str) },
-                            offset: if off_t.trim().is_empty() { None } else { Some(off_t.trim().to_string()) },
-                            from_beginning: Some(v.td_from_beginning),
-                            limit: Some(limit),
-                            offset_end: if end_t.trim().is_empty() { None } else { Some(end_t.trim().to_string()) },
-                            key_filter: if key_t.trim().is_empty() { None } else { Some(key_t) },
-                            value_filter: if val_t.trim().is_empty() { None } else { Some(val_t) },
-                            regex_filter: Some(v.td_regex),
-                            start_timestamp: ts_ms,
-                            read_committed: Some(v.td_read_committed),
-                        };
-                        let Some(cid) = v.active_conn_id.clone() else {
-                            v.td_loading_msgs = false;
-                            v.toast(cx, ch("请先选择激活的连接", "Select an active connection"), Severity::Warning);
-                            return;
-                        };
-                        v.td_loading_msgs = true;
-                        let core = v.core.clone();
-                        v.spawn_bg(cx, async move { core.fetch_messages(&cid, opts).await }, |view, res, cx| {
-                            view.td_loading_msgs = false;
-                            match res {
-                                Ok(msgs) => {
-                                    view.td_messages = msgs;
-                                    view.notice = Some((false, msgs_len_label(view.td_messages.len())));
-                                }
-                                Err(e) => {
-                                    view.notice = Some((true, e.clone()));
-                                    view.toast(cx, short_text(&e, 120), Severity::Danger);
-                                }
-                            }
-                            cx.notify();
-                        });
-                    });
-                });
-
-            let adv_btn = {
-                let v = view.clone();
-                Button::new("td-adv-toggle", if app.td_adv_filter_open { ch("收起筛选 ▴", "Hide Filters ▴") } else { ch("高级筛选 ▾", "More Filters ▾") })
-                    .on_click(move |_, _, cx| v.update(cx, |v, cx| { v.td_adv_filter_open = !v.td_adv_filter_open; cx.notify(); }))
-            };
-
-            let filter_rows = div()
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .items_end()
-                        .gap_3()
-                        .child(div().w(px(200.0)).child(labeled_field(ch("分区", "Partition"), part_sel, cx)))
-                        .child(div().w(px(200.0)).child(labeled_field(ch("起始 Offset", "Start Offset"), Input::new(&app.td_fetch_offset), cx)))
-                        .child(div().w(px(120.0)).child(labeled_field(ch("条数", "Count"), Input::new(&app.td_fetch_limit), cx)))
-                        .child(div().flex_1())
-                        .child(export_btn)
-                        .child(adv_btn)
-                        .child(fetch_btn),
+                        .items_center()
+                        .justify_between()
+                        .child(div().w(px(320.0)).child(Input::new(&app.td_cfg_search)))
+                        .child(muted_hint(format!("{} {}", ch("共", "Total"), format!("{} 项配置", total)), cx)),
                 )
-                .children(if app.td_adv_filter_open {
-                    let v_fb = view.clone();
-                    let v_rx = view.clone();
-                    let v_rc = view.clone();
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .p_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(cx.theme().colors.border)
-                            .bg(cx.theme().colors.sunken)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_3()
-                                    .child(div().flex_1().min_w(px(220.)).child(labeled_field(ch("Key 过滤", "Key Filter"), Input::new(&app.td_fetch_key), cx)))
-                                    .child(div().flex_1().min_w(px(220.)).child(labeled_field(ch("Value 过滤", "Value Filter"), Input::new(&app.td_fetch_val), cx)))
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_3()
-                                    .child(div().w(px(220.0)).child(labeled_field("结束 Offset", Input::new(&app.td_fetch_end), cx)))
-                                    .child(div().w(px(260.0)).child(labeled_field(ch("起始时间", "Start Time"), Input::new(&app.td_fetch_ts), cx)))
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_4()
-                                    .child(Switch::new("td-fb", app.td_from_beginning).label(ch("从最早开始", "Earliest")).on_change(move |on, _, cx| {
-                                        v_fb.update(cx, |v, cx| { v.td_from_beginning = on; cx.notify(); });
-                                    }))
-                                    .child(Switch::new("td-rx", app.td_regex).label(ch("正则过滤", "Regex")).on_change(move |on, _, cx| {
-                                        v_rx.update(cx, |v, cx| { v.td_regex = on; cx.notify(); });
-                                    }))
-                                    .child(Switch::new("td-rc", app.td_read_committed).label(ch("仅已提交事务", "Read Committed")).on_change(move |on, _, cx| {
-                                        v_rc.update(cx, |v, cx| { v.td_read_committed = on; cx.notify(); });
-                                    })),
-                            ),
-                    )
-                } else { None });
-
-            let msg_hint = if app.td_loading_msgs {
-                ch("正在查询消息…", "Querying messages...").to_string()
+                .child(render_paged_table(app, cx, "td_configs", cols, rows, total, &sb, sd, ch("无匹配配置项", "No matching configs")));
+            root = root.child(section_card(ch("Topic 配置（只读）", "Topic Configs (read-only)"), card, cx));
+        }
+        _ => {
+            let mut filtered: Vec<ConsumedMessage> = if app.msg_local_search_text.trim().is_empty() {
+                app.td_messages.clone()
             } else {
-                format!("{} ({})", msgs_len_label(app.td_messages.len()), ch("点击「详情」查看完整 JSON 与 Headers", "Click Details for full JSON and headers"))
+                let q = app.msg_local_search_text.to_lowercase();
+                app.td_messages.iter().filter(|m| {
+                    m.value.to_lowercase().contains(&q)
+                        || m.key.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                        || m.offset.contains(&q)
+                        || m.topic.to_lowercase().contains(&q)
+                        || m.headers.as_ref().map(|h| h.iter().any(|(k, v)| k.to_lowercase().contains(&q) || v.to_lowercase().contains(&q))).unwrap_or(false)
+                }).cloned().collect()
             };
+            let (sb, sd) = app.tv_sort("td_msgs", "timestamp", true);
+            filtered.sort_by(|a, b| {
+                let ord = match sb.as_str() {
+                    "partition" => a.partition.cmp(&b.partition).then_with(|| a.offset.parse::<i64>().unwrap_or(0).cmp(&b.offset.parse::<i64>().unwrap_or(0))),
+                    "offset" => cmp_num_str(&a.offset, &b.offset, false),
+                    "key" => cmp_text(a.key.as_deref().unwrap_or(""), b.key.as_deref().unwrap_or(""), false),
+                    "value" => cmp_text(&a.value, &b.value, false),
+                    _ => a.timestamp.cmp(&b.timestamp).then_with(|| cmp_num_str(&a.offset, &b.offset, false)),
+                };
+                if sd { ord.reverse() } else { ord }
+            });
+
+            let total_filtered = filtered.len();
+            let total_loaded = app.td_messages.len();
+            let page_items = app.page_slice("td_msgs", filtered);
+            let mut rows: Vec<Vec<AnyElement>> = Vec::with_capacity(page_items.len());
+            for (i, m) in page_items.into_iter().enumerate() {
+                let clone_for_detail = m.clone();
+                let v_det = view.clone();
+                let key_str = m.key.clone().unwrap_or_else(|| "-".to_string());
+                let val_cell = if m.value_base64.is_some() {
+                    div().flex().gap_2().items_center().child(Badge::new(ch("二进制", "Base64")).tone(Tone::Warning)).child(div().text_ellipsis().whitespace_nowrap().child(short_text(&m.value, 80))).into_any_element()
+                } else {
+                    div().text_ellipsis().whitespace_nowrap().child(m.value.clone()).into_any_element()
+                };
+                rows.push(vec![
+                    div().child(crate::ui_helpers::fmt_ts(m.timestamp)).into_any_element(),
+                    div().child(m.partition.to_string()).into_any_element(),
+                    div().child(m.offset.clone()).into_any_element(),
+                    div().child(key_str).into_any_element(),
+                    val_cell,
+                    Button::new(format!("td-msg-{i}"), ch("详情", "Details")).variant(ButtonVariant::Link).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
+                        v_det.update(cx, |v, cx| v.open_message_detail(&clone_for_detail, cx));
+                    }).into_any_element(),
+                ]);
+            }
+            let msg_cols = vec![
+                Column::new(ch("时间戳", "Timestamp"), "timestamp", ColWidth::Fixed(165.0)),
+                Column::new(ch("分区", "Partition"), "partition", ColWidth::Fixed(75.0)),
+                Column::new("Offset", "offset", ColWidth::Fixed(110.0)),
+                Column::new("Key", "key", ColWidth::Fixed(200.0)),
+                Column::new("Value", "value", ColWidth::Flex),
+                Column::new(ch("操作", "Actions"), "", ColWidth::Fixed(90.0)),
+            ];
+
+            let filter_rows = build_query_form(app, cx, view.clone(), topic_name);
+
+            let list_toolbar = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(muted_hint(format!("{} {} · {} {} {}", ch("已加载", "Loaded"), total_loaded, ch("本地匹配", "Matched"), total_filtered, ch("条（即时搜索 Key/Value/Headers）", "messages")), cx))
+                .child(div().w(px(280.0)).child(Input::new(&app.msg_local_search)));
 
             root = root.child(section_card(ch("查询条件", "Query Options"), filter_rows, cx));
             root = root.child(section_card(
@@ -332,8 +253,8 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(muted_hint(msg_hint, cx))
-                    .child(crate::ui_helpers::table_scroll("td-msg-tbl", message_table("td", &app.td_messages, 300, cx))),
+                    .child(list_toolbar)
+                    .child(render_paged_table(app, cx, "td_msgs", msg_cols, rows, total_filtered, &sb, sd, ch("暂无匹配消息（可调整查询条件或本地搜索词）", "No matching messages (adjust query or local search)"))),
                 cx,
             ));
         }
@@ -342,8 +263,156 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
     page_scroll("td-scroll", root).into_any_element()
 }
 
-fn msgs_len_label(n: usize) -> String {
-    if crate::i18n::is_en() { format!("{n} messages matched (showing up to 300)") } else { format!("共查询到 {n} 条消息（列表最多显示前 300 条）") }
+fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Entity<KafkaApp>, topic_name: &str) -> gpui::Div {
+    let v_export_msgs = view.clone();
+    let v_fetch = view.clone();
+    let tn_fetch = topic_name.to_string();
+
+    let mut part_choices = vec![ely_core::forms::Choice::new("all", ch("全部分区", "All partitions"))];
+    if let Some(ref d) = app.topic_detail {
+        for p in &d.partitions {
+            part_choices.push(ely_core::forms::Choice::new(p.partition_id.to_string(), format!("{} {}", ch("分区", "Partition"), p.partition_id)));
+        }
+    }
+    let part_sel = ely_core::forms::Select::new("td-part-select", part_choices)
+        .selected(app.td_part_sel.clone())
+        .on_change({
+            let v = view.clone();
+            move |val, _, cx| v.update(cx, |v, cx| { v.td_part_sel = val.to_string(); v.tv_reset_page("td_msgs"); cx.notify(); })
+        });
+
+    let export_btn = Button::new("td-export-view", ch("导出本次结果", "Export Results"))
+        .disabled(app.td_messages.is_empty())
+        .on_click(move |_, _, cx| {
+            let msgs = v_export_msgs.read(cx).td_messages.clone();
+            v_export_msgs.update(cx, |v, cx| export_messages_jsonl(v, cx, &msgs));
+        });
+
+    let fetch_btn = Button::new("td-fetch-btn", ch("查询消息", "Query"))
+        .primary()
+        .loading(app.td_loading_msgs)
+        .on_click(move |_, _, cx| {
+            v_fetch.update(cx, |v, cx| {
+                let off_t = read_text(&v.td_fetch_offset, cx);
+                let end_t = read_text(&v.td_fetch_end, cx);
+                let lim_t = read_text(&v.td_fetch_limit, cx);
+                let key_t = read_text(&v.td_fetch_key, cx);
+                let val_t = read_text(&v.td_fetch_val, cx);
+                let ts_t = read_text(&v.td_fetch_ts, cx);
+                let part_str = v.td_part_sel.clone();
+
+                let ts_ms = if ts_t.trim().is_empty() { None } else { match parse_timestamp_ms(&ts_t) { Some(x) => Some(x), None => { v.toast(cx, ch("起始时间格式无效", "Invalid start time"), Severity::Warning); return; } } };
+                let limit = opt_i64(&lim_t).unwrap_or(50).max(1) as u32;
+                let opts = FetchMessagesOptions {
+                    topic: tn_fetch.clone(),
+                    partition: if part_str == "all" { None } else { opt_i32(&part_str) },
+                    offset: if off_t.trim().is_empty() { None } else { Some(off_t.trim().to_string()) },
+                    from_beginning: Some(v.td_from_beginning),
+                    limit: Some(limit),
+                    offset_end: if end_t.trim().is_empty() { None } else { Some(end_t.trim().to_string()) },
+                    key_filter: if key_t.trim().is_empty() { None } else { Some(key_t) },
+                    value_filter: if val_t.trim().is_empty() { None } else { Some(val_t) },
+                    regex_filter: Some(v.td_regex),
+                    start_timestamp: ts_ms,
+                    read_committed: Some(v.td_read_committed),
+                };
+                let Some(cid) = v.active_conn_id.clone() else {
+                    v.td_loading_msgs = false;
+                    v.toast(cx, ch("请先选择激活的连接", "Select an active connection"), Severity::Warning);
+                    return;
+                };
+                v.td_loading_msgs = true;
+                let core = v.core.clone();
+                v.spawn_bg(cx, async move { core.fetch_messages(&cid, opts).await }, |view, res, cx| {
+                    view.td_loading_msgs = false;
+                    match res {
+                        Ok(msgs) => {
+                            view.td_messages = msgs;
+                            view.tv_reset_page("td_msgs");
+                            view.notice = Some((false, format!("{} {}", ch("查询完成，获取", "Loaded"), view.td_messages.len()) + " " + &ch("条消息", "messages")));
+                        }
+                        Err(e) => {
+                            view.notice = Some((true, e.clone()));
+                            view.toast(cx, short_text(&e, 120), Severity::Danger);
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        });
+
+    let adv_btn = {
+        let v = view.clone();
+        Button::new("td-adv-toggle", if app.td_adv_filter_open { ch("收起筛选 ▴", "Hide Filters ▴") } else { ch("高级筛选 ▾", "More Filters ▾") })
+            .on_click(move |_, _, cx| v.update(cx, |v, cx| { v.td_adv_filter_open = !v.td_adv_filter_open; cx.notify(); }))
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap_3()
+                .child(div().w(px(190.0)).child(labeled_field(ch("分区", "Partition"), part_sel, cx)))
+                .child(div().w(px(180.0)).child(labeled_field(ch("起始 Offset", "Start Offset"), Input::new(&app.td_fetch_offset), cx)))
+                .child(div().w(px(110.0)).child(labeled_field(ch("条数", "Count"), Input::new(&app.td_fetch_limit), cx)))
+                .child(div().flex_1())
+                .child(export_btn)
+                .child(adv_btn)
+                .child(fetch_btn),
+        )
+        .children(if app.td_adv_filter_open {
+            let v_fb = view.clone();
+            let v_rx = view.clone();
+            let v_rc = view.clone();
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(cx.theme().colors.border)
+                    .bg(cx.theme().colors.sunken)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(div().flex_1().min_w(px(220.)).child(labeled_field(ch("Key 过滤", "Key Filter"), Input::new(&app.td_fetch_key), cx)))
+                            .child(div().flex_1().min_w(px(220.)).child(labeled_field(ch("Value 过滤", "Value Filter"), Input::new(&app.td_fetch_val), cx))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(div().w(px(220.0)).child(labeled_field("结束 Offset", Input::new(&app.td_fetch_end), cx)))
+                            .child(div().w(px(260.0)).child(labeled_field(ch("起始时间", "Start Time"), Input::new(&app.td_fetch_ts), cx))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_4()
+                            .child(Switch::new("td-fb", app.td_from_beginning).label(ch("从最早开始", "Earliest")).on_change(move |on, _, cx| {
+                                v_fb.update(cx, |v, cx| { v.td_from_beginning = on; cx.notify(); });
+                            }))
+                            .child(Switch::new("td-rx", app.td_regex).label(ch("正则过滤", "Regex")).on_change(move |on, _, cx| {
+                                v_rx.update(cx, |v, cx| { v.td_regex = on; cx.notify(); });
+                            }))
+                            .child(Switch::new("td-rc", app.td_read_committed).label(ch("仅已提交事务", "Read Committed")).on_change(move |on, _, cx| {
+                                v_rc.update(cx, |v, cx| { v.td_read_committed = on; cx.notify(); });
+                            })),
+                    ),
+            )
+        } else { None })
 }
 
 pub fn export_messages_jsonl(app: &KafkaApp, cx: &mut Context<KafkaApp>, messages: &[ConsumedMessage]) {
@@ -357,8 +426,8 @@ pub fn export_messages_jsonl(app: &KafkaApp, cx: &mut Context<KafkaApp>, message
         }
         let toaster = app.toaster.clone();
         match std::fs::write(&path, lines) {
-            Ok(()) => { toaster.update(cx, |t, cx| t.push(ely_core::feedback::Toast::new(format!("已导出 {} 条消息到 {}", messages.len(), path.display())), cx)); }
-            Err(e) => { toaster.update(cx, |t, cx| t.push(ely_core::feedback::Toast::new(format!("导出失败: {e}")), cx)); }
+            Ok(()) => { toaster.update(cx, |t, cx| { t.push(ely_core::feedback::Toast::new(format!("已导出 {} 条消息到 {}", messages.len(), path.display())), cx); }); }
+            Err(e) => { toaster.update(cx, |t, cx| { t.push(ely_core::feedback::Toast::new(format!("导出失败: {e}")), cx); }); }
         };
     }
 }

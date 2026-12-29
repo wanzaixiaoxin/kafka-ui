@@ -96,6 +96,8 @@ pub struct ClusterTab {
     pub ex_topic_text: String,
     pub ex_progress: Option<ExportProgress>,
     pub ex_running: bool,
+    pub gd_lag_filter: String,
+    pub msg_local_text: String,
 }
 
 fn is_workspace_page(p: &Page) -> bool {
@@ -125,6 +127,8 @@ impl ClusterTab {
             ex_topic_text: String::new(),
             ex_progress: None,
             ex_running: false,
+            gd_lag_filter: "all".to_string(),
+            msg_local_text: String::new(),
         }
     }
 }
@@ -138,6 +142,7 @@ pub struct KafkaApp {
     pub(crate) page: Page,
     pub(crate) return_page: Option<Page>,
     pub(crate) window_token: String,
+    pub(crate) table_states: std::collections::HashMap<String, crate::datatable::TableViewState>,
     pub(crate) tabs: Vec<ClusterTab>,
     pub(crate) active_tab_idx: usize,
     pub(crate) last_set_window_title: Option<String>,
@@ -203,6 +208,9 @@ pub struct KafkaApp {
     pub(crate) td_read_committed: bool,
     pub(crate) td_loading_msgs: bool,
     pub(crate) td_messages: Vec<ConsumedMessage>,
+    pub(crate) msg_local_search: Entity<TextInput>,
+    pub(crate) msg_local_search_text: String,
+    pub(crate) gd_lag_filter: String,
 
 
 
@@ -261,21 +269,31 @@ impl KafkaApp {
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe(&topic_search, |this, input, _evt: &InputEvent, cx| {
             this.topic_search_text = input.read(cx).text().to_string();
+            this.tv_reset_page("topics");
             cx.notify();
         }));
         subscriptions.push(cx.subscribe(&group_search, |this, input, _evt: &InputEvent, cx| {
             this.group_search_text = input.read(cx).text().to_string();
+            this.tv_reset_page("groups");
             cx.notify();
         }));
         let td_cfg_search = make_input(window, cx, "按配置名过滤…", None);
         subscriptions.push(cx.subscribe(&td_cfg_search, |this, input, _evt: &InputEvent, cx| {
             this.td_cfg_search_text = input.read(cx).text().to_string();
+            this.tv_reset_page("td_configs");
             cx.notify();
         }));
 
         let log_keyword = make_input(window, cx, tr("搜索日志内容…"), None);
         subscriptions.push(cx.subscribe(&log_keyword, |this, input, _evt: &InputEvent, cx| {
             this.log_keyword_text = input.read(cx).text().to_string();
+            cx.notify();
+        }));
+
+        let msg_local_search = make_input(window, cx, ch("在当前结果中搜索 Key / Value…", "Filter loaded Key / Value..."), None);
+        subscriptions.push(cx.subscribe(&msg_local_search, |this, input, _evt: &InputEvent, cx| {
+            this.msg_local_search_text = input.read(cx).text().to_string();
+            this.tv_reset_page("td_msgs");
             cx.notify();
         }));
 
@@ -293,6 +311,7 @@ impl KafkaApp {
             page: Page::Dashboard,
             return_page: None,
             window_token: token,
+            table_states: std::collections::HashMap::new(),
             tabs: Vec::new(),
             active_tab_idx: 0,
             last_set_window_title: None,
@@ -373,6 +392,9 @@ impl KafkaApp {
             td_read_committed: false,
             td_loading_msgs: false,
             td_messages: Vec::new(),
+            msg_local_search: msg_local_search.clone(),
+            msg_local_search_text: String::new(),
+            gd_lag_filter: "all".to_string(),
 
 
 
@@ -627,6 +649,7 @@ impl KafkaApp {
         self.about_open = false;
         self.topic_detail_tab = "messages".to_string();
         self.td_part_sel = "all".to_string();
+        self.tv_reset_page("td_msgs");
         let t = topic.to_string();
         self.page = Page::TopicDetail(t.clone());
         self.topic_detail = None;
@@ -761,6 +784,8 @@ impl KafkaApp {
         tab.ex_topic_text = ex_text;
         tab.ex_progress = self.ex_progress.clone();
         tab.ex_running = self.ex_running;
+        tab.gd_lag_filter = self.gd_lag_filter.clone();
+        tab.msg_local_text = self.msg_local_search.read(cx).text().to_string();
     }
 
     fn restore_active_tab_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -786,6 +811,8 @@ impl KafkaApp {
         self.group_detail_tab = t.group_detail_tab;
         self.ex_progress = t.ex_progress;
         self.ex_running = t.ex_running;
+        self.gd_lag_filter = t.gd_lag_filter.clone();
+        self.msg_local_search_text = t.msg_local_text.clone();
         self.td_loading_msgs = false;
         self.window_token = t.token;
         self.return_page = None;
@@ -795,6 +822,7 @@ impl KafkaApp {
         self.set_input(&self.topic_search, &t.topic_search_text, cx);
         self.set_input(&self.group_search, &t.group_search_text, cx);
         self.set_input(&self.ex_topic, &t.ex_topic_text, cx);
+        self.set_input(&self.msg_local_search, &t.msg_local_text, cx);
     }
 
     pub(crate) fn switch_cluster_tab(&mut self, idx: usize, cx: &mut Context<Self>) {

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod datatable;
 mod feedback;
 mod i18n;
 mod licenses;

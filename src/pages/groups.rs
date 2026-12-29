@@ -1,14 +1,14 @@
-use crate::i18n::ch;
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::Badge;
-use ely_core::forms::Input;
+use ely_core::forms::{Choice, Input, Select};
 use ely_core::primitives::IconName;
-use ely_core::tables::Table;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::KafkaApp;
+use crate::datatable::{cmp_num_str, cmp_text, render_paged_table, ColWidth, Column};
 use crate::pages::topic_detail::read_text;
 use crate::ui_helpers::{group_state_tone, lag_tone, labeled_field, muted_hint, section_card, short_text};
+use crate::i18n::ch;
 use super::{page_scroll, page_title};
 
 pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
@@ -19,9 +19,11 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
     root = root.child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .child(page_title(ch("消费者组", "Consumer Groups")).child(muted_hint(ch("查看消费组的消费进度（Lag）、成员与状态", "Inspect consumer group lag, members and state"), cx)))
+            .gap_2()
+            .child(page_title(ch("消费者组", "Consumer Groups")))
             .child(
                 div()
                     .flex()
@@ -30,7 +32,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     .child(div().w(px(280.0)).child(Input::new(&app.group_search)))
                     .child(Button::new("grp-refresh", ch("刷新", "Refresh")).icon(IconName::RefreshCw).on_click({
                         let v = view.clone();
-                        move |_, _, cx| v.update(cx, |v, cx| v.load_groups(cx))
+                        move |_, _, cx| v.update(cx, |v, cx| { v.tv_reset_page("groups"); v.load_groups(cx); })
                     })),
             ),
     );
@@ -40,29 +42,54 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         return page_scroll("grp-scroll", root).into_any_element();
     }
 
-    let filtered: Vec<_> = app.groups.iter().filter(|g| q.is_empty() || g.group_id.to_lowercase().contains(&q)).collect();
-    if filtered.is_empty() {
-        root = root.child(section_card(ch("消费者组列表", "Consumer Groups"), muted_hint(ch("未找到消费者组（可点击刷新重新获取）", "No consumer groups found (click Refresh)"), cx), cx));
-        return page_scroll("grp-scroll", root).into_any_element();
-    }
+    let mut filtered: Vec<_> = app.groups.iter().filter(|g| q.is_empty() || g.group_id.to_lowercase().contains(&q)).cloned().collect();
+    let (sb, sd) = app.tv_sort("groups", "group_id", false);
+    filtered.sort_by(|a, b| {
+        let ord = match sb.as_str() {
+            "state" => a.state.cmp(&b.state).then_with(|| a.group_id.cmp(&b.group_id)),
+            "members" => a.members.cmp(&b.members).then_with(|| a.group_id.cmp(&b.group_id)),
+            "protocol" => a.protocol.cmp(&b.protocol).then_with(|| a.group_id.cmp(&b.group_id)),
+            _ => cmp_text(&a.group_id, &b.group_id, false),
+        };
+        if sd { ord.reverse() } else { ord }
+    });
 
-    let mut table = Table::new(["Group ID", ch("状态", "State"), ch("成员数", "Members"), ch("分配协议", "Protocol"), ch("操作", "Actions")]);
-    for (i, g) in filtered.into_iter().enumerate() {
+    let total = filtered.len();
+    let page_items = app.page_slice("groups", filtered);
+    let mut rows: Vec<Vec<AnyElement>> = Vec::with_capacity(page_items.len());
+    for (i, g) in page_items.into_iter().enumerate() {
         let gid = g.group_id.clone();
         let v_det = view.clone();
-        table = table.row([
-            div().child(short_text(&g.group_id, 40)).into_any_element(),
+        rows.push(vec![
+            div().font_weight(gpui::FontWeight::MEDIUM).child(short_text(&g.group_id, 50)).into_any_element(),
             div().child(Badge::new(g.state.clone()).tone(group_state_tone(&g.state))).into_any_element(),
             div().child(g.members.to_string()).into_any_element(),
-            div().child(g.protocol.clone()).into_any_element(),
-            Button::new(format!("gd-{i}"), ch("查看详情与 Lag", "View Lag & Details")).variant(ButtonVariant::Primary).on_click(move |_, _, cx| {
+            div().child(short_text(&g.protocol, 40)).into_any_element(),
+            Button::new(format!("gd-{i}"), ch("详情与 Lag", "Details & Lag")).variant(ButtonVariant::Primary).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
                 v_det.update(cx, |v, cx| v.open_group_detail(&gid, cx));
             }).into_any_element(),
         ]);
     }
 
-    root = root.child(section_card(ch("消费者组列表", "Consumer Groups"), crate::ui_helpers::table_scroll("grp-list-tbl", table), cx));
+    let cols = vec![
+        Column::new("Group ID", "group_id", ColWidth::Flex),
+        Column::new(tr_lbl_state(), "state", ColWidth::Fixed(170.0)),
+        Column::new(ch("成员数", "Members"), "members", ColWidth::Fixed(100.0)),
+        Column::new(ch("协议", "Protocol"), "protocol", ColWidth::Fixed(170.0)),
+        Column::new(ch("操作", "Actions"), "", ColWidth::Fixed(140.0)),
+    ];
+
+    let card = section_card(
+        ch("消费者组列表", "Consumer Groups"),
+        render_paged_table(app, cx, "groups", cols, rows, total, &sb, sd, ch("未找到消费者组（可点击刷新）", "No consumer groups found (try Refresh)")),
+        cx,
+    );
+    root = root.child(card);
     page_scroll("grp-scroll", root).into_any_element()
+}
+
+fn tr_lbl_state() -> &'static str {
+    ch("状态", "State")
 }
 
 pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
@@ -145,48 +172,132 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
 
     match app.group_detail_tab.as_str() {
         "members" => {
-            let mut mtable = Table::new(["Client ID", "Member ID", "Host"]);
-            for m in &detail.members {
-                mtable = mtable.row([
-                    div().child(m.client_id.clone()).into_any_element(),
-                    div().child(short_text(&m.member_id, 36)).into_any_element(),
-                    div().child(m.host.clone()).into_any_element(),
-                ]);
-            }
-            root = root.child(section_card(ch("组成员列表", "Members"), crate::ui_helpers::table_scroll("gd-members-tbl", mtable), cx));
+            let mut members = detail.members.clone();
+            let (sb, sd) = app.tv_sort("gd_members", "client", false);
+            members.sort_by(|a, b| {
+                let ord = match sb.as_str() {
+                    "member" => cmp_text(&a.member_id, &b.member_id, false),
+                    "host" => cmp_text(&a.host, &b.host, false),
+                    _ => cmp_text(&a.client_id, &b.client_id, false),
+                };
+                if sd { ord.reverse() } else { ord }
+            });
+            let total = members.len();
+            let page_items = app.page_slice("gd_members", members);
+            let rows: Vec<Vec<AnyElement>> = page_items.into_iter().map(|m| vec![
+                div().child(short_text(&m.client_id, 50)).into_any_element(),
+                div().child(short_text(&m.member_id, 60)).into_any_element(),
+                div().child(m.host.clone()).into_any_element(),
+            ]).collect();
+            let cols = vec![
+                Column::new("Client ID", "client", ColWidth::Flex),
+                Column::new("Member ID", "member", ColWidth::Fixed(360.0)),
+                Column::new("Host", "host", ColWidth::Fixed(200.0)),
+            ];
+            root = root.child(section_card(ch("组成员列表", "Members"), render_paged_table(app, cx, "gd_members", cols, rows, total, &sb, sd, ch("暂无成员", "No members")), cx));
         }
         _ => {
+            let lag_filter_choices = vec![
+                Choice::new("all", ch("全部 Lag", "All Lag")),
+                Choice::new("gt0", ch("Lag > 0", "Lag > 0")),
+                Choice::new("ge100", ch("Lag ≥ 100", "Lag ≥ 100")),
+                Choice::new("ge1000", ch("Lag ≥ 1000", "Lag ≥ 1000")),
+            ];
+            let lag_sel = Select::new("gd-lag-filter", lag_filter_choices)
+                .selected(app.gd_lag_filter.clone())
+                .on_change({
+                    let v = view.clone();
+                    move |val, _, cx| v.update(cx, |v, cx| {
+                        v.gd_lag_filter = val.to_string();
+                        v.tv_reset_page("gd_offsets");
+                        cx.notify();
+                    })
+                });
+
+            let total_lag: i64 = detail.offsets.iter().filter_map(|o| o.lag.parse::<i64>().ok()).sum();
             let g_filter = gid.to_string();
+
             let filter_bar = div()
                 .flex()
+                .flex_wrap()
                 .items_end()
-                .gap_2()
-                .child(div().w(px(340.0)).child(labeled_field(ch("Topic 关键词过滤（大集群加速查询）", "Filter by topic keyword"), Input::new(&app.gd_topic_filter), cx)))
-                .child(Button::new("gd-filter-apply", ch("应用过滤并刷新", "Apply Filter")).on_click({
-                    let v_btn = view.clone();
-                    move |_, _, cx| {
-                        v_filter_update(&v_btn, cx, g_filter.clone());
-                    }
-                }));
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_3()
+                        .child(div().w(px(300.0)).child(labeled_field(ch("Topic 过滤（点按钮远端重查）", "Topic filter (re-query)"), Input::new(&app.gd_topic_filter), cx)))
+                        .child(Button::new("gd-filter-apply", ch("重查", "Query")).on_click({
+                            let v_btn = view.clone();
+                            move |_, _, cx| {
+                                v_filter_update(&v_btn, cx, g_filter.clone());
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap_3()
+                        .child(div().w(px(170.0)).child(labeled_field(ch("本地 Lag 阈值筛选", "Local Lag filter"), lag_sel, cx)))
+                        .child(
+                            div()
+                                .pb_1()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(muted_hint(ch("总积压:", "Total Lag:"), cx))
+                                .child(Badge::new(total_lag.to_string()).tone(lag_tone(&total_lag.to_string()))),
+                        ),
+                );
 
-            let mut otable = Table::new(["Topic", ch("分区", "Partition"), "Committed Offset", "Log End Offset", "Lag"]);
-            for o in &detail.offsets {
-                otable = otable.row([
-                    div().child(o.topic.clone()).into_any_element(),
-                    div().child(o.partition.to_string()).into_any_element(),
-                    div().child(o.current_offset.clone()).into_any_element(),
-                    div().child(o.log_end_offset.clone()).into_any_element(),
-                    div().child(Badge::new(o.lag.clone()).tone(lag_tone(&o.lag))).into_any_element(),
-                ]);
-            }
+            let min_lag: i64 = match app.gd_lag_filter.as_str() {
+                "gt0" => 1,
+                "ge100" => 100,
+                "ge1000" => 1000,
+                _ => i64::MIN,
+            };
+            let mut filtered: Vec<_> = detail.offsets.iter().filter(|o| o.lag.parse::<i64>().unwrap_or(0) >= min_lag).cloned().collect();
+            let (sb, sd) = app.tv_sort("gd_offsets", "lag", true);
+            filtered.sort_by(|a, b| {
+                let ord = match sb.as_str() {
+                    "topic" => cmp_text(&a.topic, &b.topic, false).then_with(|| a.partition.cmp(&b.partition)),
+                    "partition" => a.partition.cmp(&b.partition),
+                    "committed" => cmp_num_str(&a.current_offset, &b.current_offset, false),
+                    "high" => cmp_num_str(&a.log_end_offset, &b.log_end_offset, false),
+                    _ => cmp_num_str(&a.lag, &b.lag, false).then_with(|| a.topic.cmp(&b.topic)),
+                };
+                if sd { ord.reverse() } else { ord }
+            });
+
+            let total = filtered.len();
+            let page_items = app.page_slice("gd_offsets", filtered);
+            let rows: Vec<Vec<AnyElement>> = page_items.into_iter().map(|o| vec![
+                div().child(o.topic.clone()).into_any_element(),
+                div().child(o.partition.to_string()).into_any_element(),
+                div().child(o.current_offset.clone()).into_any_element(),
+                div().child(o.log_end_offset.clone()).into_any_element(),
+                div().child(Badge::new(o.lag.clone()).tone(lag_tone(&o.lag))).into_any_element(),
+            ]).collect();
+
+            let cols = vec![
+                Column::new("Topic", "topic", ColWidth::Flex),
+                Column::new(ch("分区", "Partition"), "partition", ColWidth::Fixed(90.0)),
+                Column::new("Committed", "committed", ColWidth::Fixed(150.0)),
+                Column::new("Log End", "high", ColWidth::Fixed(140.0)),
+                Column::new("Lag", "lag", ColWidth::Fixed(130.0)),
+            ];
 
             let card_body = div()
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(filter_bar)
-                .child(muted_hint(format!("{} · {} ({})", ch("Lag 着色：0=绿、<100=蓝、<1000=橙、≥1000=红", "Lag colors: 0=green, <100=blue, <1000=orange, >=1000=red"), ch("分区数", "Partitions"), detail.offsets.len()), cx))
-                .child(crate::ui_helpers::table_scroll("gd-offsets-tbl", otable));
+                .child(muted_hint(format!("{} · {}", format!("{} {} / {}", ch("符合阈值", "Matching"), total, ch("个分区", "partitions")), ch("点击 Lag 表头可按积压大小升降序排列", "Click Lag header to sort by backlog")), cx))
+                .child(render_paged_table(app, cx, "gd_offsets", cols, rows, total, &sb, sd, ch("没有符合当前 Lag 阈值的分区", "No partitions match current Lag filter")));
 
             root = root.child(section_card("Offset & Lag", card_body, cx));
         }
@@ -199,6 +310,7 @@ fn v_filter_update(v: &gpui::Entity<KafkaApp>, cx: &mut gpui::App, gid: String) 
     v.update(cx, |v, cx| {
         let t = read_text(&v.gd_topic_filter, cx);
         let filter = if t.trim().is_empty() { None } else { Some(t) };
+        v.tv_reset_page("gd_offsets");
         v.load_group_detail_inner(gid, filter, cx);
     });
 }
