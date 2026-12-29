@@ -72,13 +72,16 @@ fn main() {
             let rt_for_window = rt.clone();
             let core_for_window = core.clone();
             let opening = cx.open_window(options, move |window, cx| {
-                cx.new(|cx| KafkaApp::new(rt_for_window.clone(), core_for_window.clone(), window, cx))
+                cx.new(|cx| KafkaApp::new(rt_for_window.clone(), core_for_window.clone(), None, window, cx))
             });
 
             cx.spawn(async move |cx| {
                 match opening.await {
                     Ok(_) => {
-                        cx.update(|cx| cx.activate(true));
+                        cx.update(|cx| {
+                            cx.activate(true);
+
+                        });
                     }
                     Err(e) => {
                         tracing::error!("Failed to open window: {e}");

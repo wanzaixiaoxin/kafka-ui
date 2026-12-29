@@ -10,8 +10,8 @@ use tokio::sync::{broadcast, RwLock};
 use crate::kafka::cluster_service::{self, ClusterOverview};
 use crate::kafka::connection_manager::{ConnectionManager, ConnectionTestResult};
 use crate::kafka::consumer_service::{ConsumerService, ConsumedMessage, FetchMessagesOptions};
-use crate::kafka::group_service::{self, ConsumerGroupDetail, ConsumerGroupInfo};
 use crate::kafka::export_service::{self, ExportOptions, ExportProgress};
+use crate::kafka::group_service::{self, ConsumerGroupDetail, ConsumerGroupInfo};
 use crate::kafka::topic_service::{self, ConfigEntryInfo, PartitionOffset, TopicDetail, TopicInfo};
 use crate::logging::log_service::LogService;
 use crate::store::connection_store::{ConnectionRecord, ConnectionStore};
@@ -43,28 +43,31 @@ impl KafkaCore {
         }
     }
 
-    async fn active_conn(&self) -> Result<ConnectionRecord, String> {
+    pub fn default_connection_id(&self) -> Option<String> {
+        self.store.blocking_read().get_active().map(|s| s.to_string())
+    }
+
+    async fn conn_by_id(&self, conn_id: &str) -> Result<ConnectionRecord, String> {
         let store = self.store.read().await;
-        let active_id = store.get_active().ok_or("没有激活的连接，请先选择或激活一个连接")?;
         store
             .list()
             .into_iter()
-            .find(|c| c.id == active_id)
+            .find(|c| c.id == conn_id)
             .cloned()
-            .ok_or_else(|| "激活的连接配置不存在".to_string())
+            .ok_or_else(|| "指定的连接不存在（可能已在其他窗口删除），请重新选择连接".to_string())
     }
 
-    async fn ensure_writable(&self) -> Result<ConnectionRecord, String> {
-        let conn = self.active_conn().await?;
+    async fn ensure_writable(&self, conn_id: &str) -> Result<ConnectionRecord, String> {
+        let conn = self.conn_by_id(conn_id).await?;
         if conn.read_only {
             tracing::warn!(conn = %conn.name, "Blocked write operation because connection is in read-only mode");
-            return Err(format!("连接「{}」已开启只读保护，已禁止写入操作（新建 Topic）。", conn.name));
+            return Err(format!("连接「{}」已开启只读保护，已禁止新建 Topic。", conn.name));
         }
         Ok(conn)
     }
 
-    async fn active_admin(&self) -> Result<(ConnectionRecord, Arc<AdminClient<DefaultClientContext>>), String> {
-        let conn = self.active_conn().await?;
+    async fn admin_for(&self, conn_id: &str) -> Result<(ConnectionRecord, Arc<AdminClient<DefaultClientContext>>), String> {
+        let conn = self.conn_by_id(conn_id).await?;
         let admin = {
             let mut mgr = self.conn_mgr.write().await;
             mgr.get_admin(&conn.id, &conn)?
@@ -77,20 +80,13 @@ impl KafkaCore {
         self.conn_mgr.write().await.close_all();
     }
 
-    // ---- 连接 ----
+    // ---- 连接（列表全局共享；激活状态由各窗口独立持有） ----
 
     pub async fn list_connections(&self) -> Vec<ConnectionRecord> {
         self.store.read().await.list().into_iter().cloned().collect()
     }
 
-    pub async fn active_connection(&self) -> Option<ConnectionRecord> {
-        let store = self.store.read().await;
-        let id = store.get_active()?;
-        store.list().into_iter().find(|c| c.id == id).cloned()
-    }
-
     pub async fn save_connection(&self, conn: ConnectionRecord) -> Result<ConnectionRecord, String> {
-        tracing::info!(name = %conn.name, brokers = conn.brokers.len(), ssl = conn.ssl, sasl = conn.sasl.is_some(), "Saving connection profile");
         {
             let mut mgr = self.conn_mgr.write().await;
             if !conn.id.is_empty() {
@@ -98,14 +94,17 @@ impl KafkaCore {
             }
         }
         self.consumer_svc.write().await.clear_fetch_cache();
+        tracing::info!(name = %conn.name, brokers = conn.brokers.len(), "Saving connection profile");
         let saved = self.store.write().await.save_connection(conn);
-        tracing::info!(id = %saved.id, name = %saved.name, "Connection profile saved");
+        let _ = self.events_tx.send(CoreEvent::ConnectionChanged(saved.id.clone()));
         Ok(saved)
     }
 
     pub async fn remove_connection(&self, id: &str) -> Result<(), String> {
         self.conn_mgr.write().await.disconnect(id);
+        self.consumer_svc.write().await.clear_fetch_cache();
         self.store.write().await.remove(id);
+        let _ = self.events_tx.send(CoreEvent::ConnectionChanged(id.to_string()));
         Ok(())
     }
 
@@ -116,69 +115,65 @@ impl KafkaCore {
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn use_connection(&self, id: &str) -> Result<(), String> {
-        let conn = {
-            let store = self.store.read().await;
-            store.list().into_iter().find(|c| c.id == id).cloned()
-        };
-        let conn = conn.ok_or("连接不存在")?;
-        tracing::info!(conn_id = %id, "Activating connection");
-        self.consumer_svc.write().await.clear_fetch_cache();
+    /// 预热指定连接但不改变任何窗口的激活状态（仅用于当前窗口内部切换或预热校验）
+    pub async fn prepare_connection(&self, id: &str) -> Result<ConnectionRecord, String> {
+        let conn = self.conn_by_id(id).await?;
         {
             let conn_mgr = Arc::clone(&self.conn_mgr);
             let conn_clone = conn.clone();
-            let id_clone = id.to_string();
             tokio::task::spawn_blocking(move || {
                 let mut mgr = conn_mgr.blocking_write();
-                mgr.warmup(&id_clone, &conn_clone)
+                mgr.warmup(&conn_clone.id, &conn_clone)
             })
             .await
             .map_err(|e| format!("Join error: {e}"))??;
         }
-        self.store.write().await.set_active(id);
-        tracing::info!(conn_id = %id, name = %conn.name, "Active connection switched successfully");
-        let _ = self.events_tx.send(CoreEvent::ConnectionChanged(id.to_string()));
-        Ok(())
+        Ok(conn)
     }
 
-    pub async fn cluster_overview(&self) -> Result<ClusterOverview, String> {
-        let (_, admin) = self.active_admin().await?;
+    /// 仅持久化「下次新开窗口的默认连接」，不影响任何已打开窗口
+    pub async fn set_default_connection(&self, id: &str) {
+        self.store.write().await.set_active(id);
+    }
+
+    // ---- 集群 / Topic（按 conn_id 隔离） ----
+
+    pub async fn cluster_overview(&self, conn_id: &str) -> Result<ClusterOverview, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
         tokio::task::spawn_blocking(move || cluster_service::overview(&admin))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    // ---- Topic ----
-
-    pub async fn list_topics(&self, show_internal: bool) -> Result<Vec<TopicInfo>, String> {
-        let (_, admin) = self.active_admin().await?;
+    pub async fn list_topics(&self, conn_id: &str, show_internal: bool) -> Result<Vec<TopicInfo>, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
         tokio::task::spawn_blocking(move || topic_service::list_topics(&admin, show_internal))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn describe_topic(&self, topic: &str) -> Result<TopicDetail, String> {
-        let (_, admin) = self.active_admin().await?;
+    pub async fn describe_topic(&self, conn_id: &str, topic: &str) -> Result<TopicDetail, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
         let topic = topic.to_string();
         tokio::task::spawn_blocking(move || topic_service::describe_topic(&admin, &topic))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn topic_offsets(&self, topic: &str) -> Result<Vec<PartitionOffset>, String> {
-        let (_, admin) = self.active_admin().await?;
+    pub async fn topic_offsets(&self, conn_id: &str, topic: &str) -> Result<Vec<PartitionOffset>, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
         let topic = topic.to_string();
         tokio::task::spawn_blocking(move || topic_service::get_topic_offsets(&admin, &topic))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn topic_configs(&self, topic: &str) -> Result<Vec<ConfigEntryInfo>, String> {
-        self.get_configs("topic", topic).await
+    pub async fn topic_configs(&self, conn_id: &str, topic: &str) -> Result<Vec<ConfigEntryInfo>, String> {
+        self.get_configs(conn_id, "topic", topic).await
     }
 
-    pub async fn get_configs(&self, resource_type: &str, target: &str) -> Result<Vec<ConfigEntryInfo>, String> {
-        let (_, admin) = self.active_admin().await?;
+    pub async fn get_configs(&self, conn_id: &str, resource_type: &str, target: &str) -> Result<Vec<ConfigEntryInfo>, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
         let rt = resource_type.to_string();
         let target = target.to_string();
         tokio::task::spawn_blocking(move || topic_service::describe_configs(&admin, &rt, &target))
@@ -188,21 +183,22 @@ impl KafkaCore {
 
     pub async fn create_topic(
         &self,
+        conn_id: &str,
         topic: &str,
         partitions: i32,
         replication: i32,
         config: Vec<(String, String)>,
     ) -> Result<(), String> {
-tracing::info!(topic = %topic, partitions, replication, "Creating topic");
-                if topic.trim().is_empty() {
+        if topic.trim().is_empty() {
             return Err("Topic 名称不能为空".into());
         }
         if partitions < 1 || replication < 1 {
             return Err("分区数和副本因子必须大于 0".into());
         }
-        self.ensure_writable().await?;
-        let (_, admin) = self.active_admin().await?;
+        self.ensure_writable(conn_id).await?;
+        let (_, admin) = self.admin_for(conn_id).await?;
         let topic = topic.to_string();
+        tracing::info!(topic = %topic, partitions, replication, "Creating topic");
         tokio::task::spawn_blocking(move || {
             topic_service::create_topic(&admin, &topic, partitions, replication, config).map(|_| ())
         })
@@ -210,10 +206,10 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
         .map_err(|e| format!("Join error: {e}"))?
     }
 
-    // ---- 消息 ----
+    // ---- 消息拉取 ----
 
-    pub async fn fetch_messages(&self, opts: FetchMessagesOptions) -> Result<Vec<ConsumedMessage>, String> {
-        let (conn, admin) = self.active_admin().await?;
+    pub async fn fetch_messages(&self, conn_id: &str, opts: FetchMessagesOptions) -> Result<Vec<ConsumedMessage>, String> {
+        let (conn, admin) = self.admin_for(conn_id).await?;
         let svc = Arc::clone(&self.consumer_svc);
         tokio::task::spawn_blocking(move || {
             let mut svc = svc.blocking_write();
@@ -223,24 +219,26 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
         .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn list_groups(&self) -> Result<Vec<ConsumerGroupInfo>, String> {
-        let (_, admin) = self.active_admin().await?;
+    // ---- 消费者组 ----
+
+    pub async fn list_groups(&self, conn_id: &str) -> Result<Vec<ConsumerGroupInfo>, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
         tokio::task::spawn_blocking(move || group_service::list_groups(&admin))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn describe_group(&self, group_id: &str, topic_filter: Option<String>) -> Result<ConsumerGroupDetail, String> {
-        let (conn, admin) = self.active_admin().await?;
+    pub async fn describe_group(&self, conn_id: &str, group_id: &str, topic_filter: Option<String>) -> Result<ConsumerGroupDetail, String> {
+        let (conn, admin) = self.admin_for(conn_id).await?;
         let gid = group_id.to_string();
         tokio::task::spawn_blocking(move || group_service::describe_group(&admin, &conn, &gid, topic_filter.as_deref()))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    // ---- 消息导出 ----
+    // ---- 消息导出（按导出任务 tag 隔离进度与取消） ----
 
-    pub async fn start_export(&self, opts: ExportOptions) -> Result<(), String> {
+    pub async fn start_export(&self, conn_id: &str, tag: &str, opts: ExportOptions) -> Result<(), String> {
         if opts.topic.trim().is_empty() {
             return Err("Topic 名称不能为空".into());
         }
@@ -251,13 +249,15 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
             return Err("导出条数必须大于 0".into());
         }
         tracing::info!(topic = %opts.topic, max_count = opts.max_count, format = %opts.format, "Starting export");
-        let (conn, admin) = self.active_admin().await?;
+        let (conn, admin) = self.admin_for(conn_id).await?;
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel_flags.write().await.insert("export".into(), Arc::clone(&cancel));
+        self.cancel_flags.write().await.insert(tag.to_string(), Arc::clone(&cancel));
 
         let svc = Arc::clone(&self.consumer_svc);
         let events_tx = self.events_tx.clone();
         let cancel_flags = Arc::clone(&self.cancel_flags);
+        let tag_key = tag.to_string();
+        let tag_for_events = tag.to_string();
         tokio::task::spawn_blocking(move || {
             let fetch_opts = Self::make_export_fetch_opts(&opts);
             let fetch_result = {
@@ -271,10 +271,12 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
                         &messages,
                         &opts.format,
                         &opts.save_path,
+                        &tag_for_events,
                         Arc::clone(&cancel),
                     ) {
                         Ok(count) => {
                             let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                                tag: tag_for_events.clone(),
                                 status: "completed".into(),
                                 current: count,
                                 total: count,
@@ -284,6 +286,7 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
                         }
                         Err(e) => {
                             let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                                tag: tag_for_events.clone(),
                                 status: "error".into(),
                                 current: 0,
                                 total: 0,
@@ -295,6 +298,7 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
                 }
                 Err(e) => {
                     let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                        tag: tag_for_events.clone(),
                         status: "error".into(),
                         current: 0,
                         total: 0,
@@ -303,13 +307,13 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
                     }));
                 }
             }
-            cancel_flags.blocking_write().remove("export");
+            cancel_flags.blocking_write().remove(&tag_key);
         });
         Ok(())
     }
 
-    pub async fn cancel_export(&self) {
-        if let Some(flag) = self.cancel_flags.read().await.get("export") {
+    pub async fn cancel_export(&self, tag: &str) {
+        if let Some(flag) = self.cancel_flags.read().await.get(tag) {
             flag.store(true, Ordering::Relaxed);
         }
     }
@@ -339,5 +343,4 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
             read_committed: None,
         }
     }
-
 }

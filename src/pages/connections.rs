@@ -120,6 +120,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         let v_edit = view.clone();
         let v_del = view.clone();
 
+        let id_for_window = id_use.clone();
         let actions = div()
             .flex()
             .flex_wrap()
@@ -131,21 +132,20 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     .disabled(is_active)
                     .on_click(move |_, _, cx| {
                         v_use.update(cx, |v, cx| {
-                            let core = v.core.clone();
                             let id = id_use.clone();
-                            v.spawn_bg(cx, async move { core.use_connection(&id).await }, |view, res, cx| {
-                                match res {
-                                    Ok(()) => {
-                                        view.notice = Some((false, "已切换激活连接".into()));
-                                        view.reload_connections_and_topics(cx);
-                                    }
-                                    Err(e) => {
-                                        view.notice = Some((true, e.clone()));
-                                        view.toast(cx, e, Severity::Danger);
-                                    }
-                                }
-                            });
+                            v.switch_connection_in_window(&id, cx);
                         });
+                    }),
+            )
+            .child(
+                Button::new(format!("cw-{idx}"), ch("新窗口", "New Window"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click({
+                        let v_win = view.clone();
+                        let id_win = id_for_window.clone();
+                        move |_, _, cx| {
+                            v_win.update(cx, |v, cx| v.open_new_window(Some(id_win.clone()), cx));
+                        }
                     }),
             )
             .child(

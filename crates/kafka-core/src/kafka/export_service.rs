@@ -24,6 +24,7 @@ pub struct ExportOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportProgress {
+    pub tag: String,
     pub status: String,
     pub current: u64,
     pub total: u64,
@@ -76,6 +77,7 @@ pub fn write_export_file(
     messages: &[ConsumedMessage],
     format: &str,
     save_path: &str,
+    tag: &str,
     cancel: Arc<AtomicBool>,
 ) -> Result<u64, String> {
     let total = messages.len() as u64;
@@ -92,6 +94,7 @@ pub fn write_export_file(
         if cancel.load(Ordering::Relaxed) {
             writer.flush()?;
             let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                tag: tag.to_string(),
                 status: "cancelled".into(),
                 current: written,
                 total,
@@ -109,6 +112,7 @@ pub fn write_export_file(
         if i % 200 == 0 || written == total {
             let percent = (written as f64 / total.max(1) as f64 * 100.0).min(100.0);
             let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                tag: tag.to_string(),
                 status: "running".into(),
                 current: written,
                 total,

@@ -139,7 +139,7 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                                             match res {
                                                 Ok(saved) => {
                                                     view.toast(cx, format!("连接「{}」已保存", saved.name), Severity::Success);
-                                                    view.reload_connections_and_topics(cx);
+                                                    view.refresh_connections_list(cx);
                                                 }
                                                 Err(e) => {
                                                     view.toast(cx, e, Severity::Danger);
@@ -200,8 +200,12 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                             }
                             close_modal(&view_ok, cx);
                             view_ok.update(cx, |v, cx| {
+                                let Some(cid) = v.active_conn_id.clone() else {
+                                    v.toast(cx, ch("请先在顶部选择目标集群连接", "Select target connection in top bar first"), Severity::Warning);
+                                    return;
+                                };
                                 let core = v.core.clone();
-                                v.spawn_bg(cx, async move { core.create_topic(&name, parts, repl, cfg).await }, move |view, res, cx| {
+                                v.spawn_bg(cx, async move { core.create_topic(&cid, &name, parts, repl, cfg).await }, move |view, res, cx| {
                                     match res {
                                         Ok(()) => {
                                             view.toast(cx, "Topic 创建成功", Severity::Success);
@@ -244,7 +248,7 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                             match res {
                                 Ok(()) => {
                                     view.toast(cx, "连接已删除", Severity::Success);
-                                    view.reload_connections_and_topics(cx);
+                                    view.refresh_connections_list(cx);
                                 }
                                 Err(e) => view.toast(cx, e, Severity::Danger),
                             }

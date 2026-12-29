@@ -39,16 +39,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             .primary()
             .disabled(!has_conn)
             .on_click(move |_, _, cx| {
-                v.update(cx, |v, cx| {
-                    let core = v.core.clone();
-                    v.spawn_bg(cx, async move { core.cluster_overview().await }, |view, res, cx| {
-                        match res {
-                            Ok(o) => view.overview = Some(o),
-                            Err(e) => view.toast(cx, e, ely_core::primitives::Severity::Danger),
-                        }
-                        cx.notify();
-                    });
-                });
+                v.update(cx, |v, cx| v.reload_overview(cx));
             })
     };
 

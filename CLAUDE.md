@@ -69,6 +69,14 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 - **持久化路径**：`%APPDATA%\kafka-client\data.json`（首次启动自动从旧 `%APPDATA%\com.kafka-client.app\data.json` 复制迁移）。
 - SASL 密码仅在落盘时通过 DPAPI 加密（`ENC1:<base64>`），内存中为明文；反馈日志通过正则脱敏密码与 Token。
 
+## 多集群多窗口隔离约定（重要）
+
+- **激活连接按窗口持有**：`KafkaApp.active_conn_id` 是当前窗口自己的激活连接。`ConnectionStore.active_id` 只作为新开窗口的初始默认值（`set_default_connection` 静默持久化），任何已打开窗口都不会因其他窗口切换连接而改变连接。
+- **后端方法全部显式传 `conn_id`**：`KafkaCore` 的查询/浏览/新建 Topic/导出方法第一个参数都是 `conn_id: &str`（内部经 `conn_by_id` / `admin_for` 获取该连接的池化 Admin），严禁在核心里重新引入读全局 `active_id` 的隐式依赖。连接测试用显式传入的 `ConnectionRecord`；保存/删除连接配置是全局共享的本地列表操作。
+- **事件与进度隔离**：`CoreEvent::ConnectionChanged` 仅通知刷新共享连接列表（`refresh_connections_list`），不会覆盖窗口的 `active_conn_id`；若某窗口激活的连接在其他窗口被删除，则该窗口自动清空并回到概览。导出进度携带 `tag`（取窗口的 `window_token`），`cancel_flags` 也按 `tag` 存储，多窗口同时导出互不取消或串进度。
+- **窗口标题**：`Render` 中对比 `last_set_window_title` 后调用 `window.set_window_title("Kafka Client - 连接名")`，保证多窗口在任务栏和桌面上一眼区分。
+- **切换连接防串数据**：`switch_connection_in_window` 先异步 `prepare_connection`（只预热该连接 Admin/元数据，不改全局状态），成功后更新本窗口 `active_conn_id` 并调用 `refresh_view_after_conn_change`（清空旧集群详情缓存；详情页退回对应列表页）。`load_topics` / `describe_group` 等回调带回 `cid_check` 校验，过期响应直接丢弃。
+
 ## 多语言、反馈与开源许可合规
 
 - **多语言（`src/i18n.rs`）**：原子变量保存当前语言（`zh-CN` / `en-US`）。静态标签用 `tr("中文")`，新文案推荐直接用 `ch("中文", "English")` 行内双语。语言持久化在 `AppSettings.language`（serde default `zh-CN`）。

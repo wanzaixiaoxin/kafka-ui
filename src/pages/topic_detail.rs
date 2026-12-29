@@ -222,9 +222,14 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                             start_timestamp: ts_ms,
                             read_committed: Some(v.td_read_committed),
                         };
+                        let Some(cid) = v.active_conn_id.clone() else {
+                            v.td_loading_msgs = false;
+                            v.toast(cx, ch("请先选择激活的连接", "Select an active connection"), Severity::Warning);
+                            return;
+                        };
                         v.td_loading_msgs = true;
                         let core = v.core.clone();
-                        v.spawn_bg(cx, async move { core.fetch_messages(opts).await }, |view, res, cx| {
+                        v.spawn_bg(cx, async move { core.fetch_messages(&cid, opts).await }, |view, res, cx| {
                             view.td_loading_msgs = false;
                             match res {
                                 Ok(msgs) => {

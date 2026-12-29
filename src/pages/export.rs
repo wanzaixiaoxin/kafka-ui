@@ -134,10 +134,16 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                             format: v.ex_format.clone(),
                             save_path: path,
                         };
+                        let Some(cid) = v.active_conn_id.clone() else {
+                            v.ex_running = false;
+                            v.toast(cx, ch("请先选择激活的连接", "Select an active connection first"), Severity::Warning);
+                            return;
+                        };
                         v.ex_running = true;
                         v.ex_progress = None;
+                        let tag = v.window_token.clone();
                         let core = v.core.clone();
-                        v.spawn_bg(cx, async move { core.start_export(opts).await }, |view, res, cx| {
+                        v.spawn_bg(cx, async move { core.start_export(&cid, &tag, opts).await }, |view, res, cx| {
                             if let Err(e) = res {
                                 view.ex_running = false;
                                 view.toast(cx, e, Severity::Danger);
@@ -150,7 +156,8 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     v_exp_cancel.update(cx, |v, _cx| {
                         let core = v.core.clone();
                         let h = v.rt.clone();
-                        h.spawn(async move { core.cancel_export().await; });
+                        let tag = v.window_token.clone();
+                        h.spawn(async move { core.cancel_export(&tag).await; });
                     });
                 })),
         )

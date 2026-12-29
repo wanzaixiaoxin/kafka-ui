@@ -1,5 +1,7 @@
 use crate::i18n::{ch, tr};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+static WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +14,7 @@ use ely_core::primitives::{FocusScope, IconName, Severity};
 use ely_core::theme::{ActiveTheme, Mode, Theme};
 use ely_core::forms::Choice;
 use ely_core::forms::Select;
-use gpui::{
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, size,
     AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, div, px,
 };
@@ -80,6 +82,8 @@ pub struct KafkaApp {
     pub(crate) toaster: Entity<Toaster>,
     pub(crate) page: Page,
     pub(crate) return_page: Option<Page>,
+    pub(crate) window_token: String,
+    pub(crate) last_set_window_title: Option<String>,
     pub(crate) topic_detail_tab: String,
     pub(crate) group_detail_tab: String,
     pub(crate) conn_read_only: bool,
@@ -189,10 +193,10 @@ fn make_input(window: &mut Window, cx: &mut Context<KafkaApp>, placeholder: &str
 }
 
 impl KafkaApp {
-    pub fn new(rt: Arc<Runtime>, core: Arc<KafkaCore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(rt: Arc<Runtime>, core: Arc<KafkaCore>, initial_conn_id: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = core.store.blocking_read().get_settings();
         let connections: Vec<ConnectionRecord> = core.store.blocking_read().list().into_iter().cloned().collect();
-        let active_conn_id = core.store.blocking_read().get_active().map(|s| s.to_string());
+        let active_conn_id = initial_conn_id.or_else(|| core.store.blocking_read().get_active().map(|s| s.to_string()));
         let logs = core.log_service.get_logs();
 
         let topic_search = make_input(window, cx, tr("搜索 Topic 名称…"), None);
@@ -221,7 +225,9 @@ impl KafkaApp {
         let root_focus = cx.focus_handle();
         crate::i18n::set_language(&settings.language);
 
-        let app = Self {
+        let seq = WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
+        let token = format!("win-{}-{}", chrono::Local::now().timestamp_millis(), seq);
+        let mut app = Self {
             _rt: rt.clone(),
             rt: rt.handle().clone(),
             core: core.clone(),
@@ -229,6 +235,8 @@ impl KafkaApp {
             toaster: cx.new(|_| Toaster::default()),
             page: Page::Dashboard,
             return_page: None,
+            window_token: token,
+            last_set_window_title: None,
             topic_detail_tab: "messages".to_string(),
             group_detail_tab: "offsets".to_string(),
             conn_read_only: false,
@@ -391,7 +399,8 @@ impl KafkaApp {
         .detach();
 
         window.focus(&app.root_focus, cx);
-        app.reload_connections_and_topics(cx);
+        app.refresh_connections_list(cx);
+        app.refresh_view_after_conn_change(cx);
 
         app
     }
@@ -434,9 +443,12 @@ impl KafkaApp {
     fn on_core_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::ConnectionChanged(_) => {
-                self.reload_connections_and_topics(cx);
+                self.refresh_connections_list(cx);
             }
             CoreEvent::ExportProgress(p) => {
+                if p.tag != self.window_token {
+                    return;
+                }
                 let done = p.status != "running";
                 if done && self.ex_running {
                     match p.status.as_str() {
@@ -475,23 +487,127 @@ impl KafkaApp {
         }
     }
 
-    pub(crate) fn reload_connections_and_topics(&self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_connections_list(&self, cx: &mut Context<Self>) {
         let core = self.core.clone();
-        self.spawn_bg(cx, async move {
-            let conns = core.list_connections().await;
-            let active = core.active_connection().await;
-            (conns, active)
-        }, |view, (conns, active), cx| {
+        self.spawn_bg(cx, async move { core.list_connections().await }, |view, conns: Vec<ConnectionRecord>, cx| {
             view.connections = conns;
-            view.active_conn_id = active.map(|c| c.id);
+            let still_exists = view.active_conn_id.as_ref().map(|id| view.connections.iter().any(|c| &c.id == id)).unwrap_or(false);
+            if view.active_conn_id.is_some() && !still_exists {
+                view.active_conn_id = None;
+                view.topic_detail = None;
+                view.group_detail = None;
+                view.overview = None;
+                view.topics.clear();
+                view.page = Page::Dashboard;
+            }
             cx.notify();
         });
     }
 
-    pub(crate) fn load_topics(&self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_overview(&mut self, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        match self.active_conn_id.clone() {
+            Some(cid) => {
+                self.spawn_bg(cx, async move { core.cluster_overview(&cid).await }, |view, res, cx| {
+                    match res {
+                        Ok(o) => view.overview = Some(o),
+                        Err(e) => view.toast(cx, e, Severity::Danger),
+                    }
+                    cx.notify();
+                });
+            }
+            None => {
+                self.overview = None;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn refresh_view_after_conn_change(&mut self, cx: &mut Context<Self>) {
+        self.topic_detail = None;
+        self.topic_offsets.clear();
+        self.topic_configs.clear();
+        self.td_messages.clear();
+        self.group_detail = None;
+        self.overview = None;
+        self.notice = None;
+
+        match self.page.clone() {
+            Page::TopicDetail(_) => self.page = Page::Topics,
+            Page::GroupDetail(_) => self.page = Page::Groups,
+            _ => {}
+        }
+
+        match self.page.clone() {
+            Page::Dashboard => self.reload_overview(cx),
+            Page::Topics => self.load_topics(cx),
+            Page::Groups => self.load_groups(cx),
+            _ => {}
+        }
+        if self.topics.is_empty() && self.active_conn_id.is_some() {
+            self.load_topics(cx);
+        }
+    }
+
+    pub(crate) fn switch_connection_in_window(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.about_open = false;
+        let core = self.core.clone();
+        let cid = id.to_string();
+        self.spawn_bg(cx, async move { core.prepare_connection(&cid).await }, move |view, res, cx| {
+            match res {
+                Ok(conn) => {
+                    let cid_def = conn.id.clone();
+                    view.active_conn_id = Some(cid_def.clone());
+                    let core2 = view.core.clone();
+                    view.spawn_bg(cx, async move { core2.set_default_connection(&cid_def).await }, |_, _, _| {});
+                    view.refresh_view_after_conn_change(cx);
+                    view.toast(cx, format!("{} {}", ch("当前窗口已切换至", "This window switched to"), conn.name), Severity::Success);
+                }
+                Err(e) => {
+                    view.toast(cx, e, Severity::Danger);
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    pub(crate) fn open_new_window(&self, initial_conn: Option<String>, cx: &mut App) {
+        let init_title = initial_conn.as_ref()
+            .and_then(|id| self.connections.iter().find(|c| &c.id == id).map(|c| c.name.clone()))
+            .map(|n| format!("Kafka Client - {n}"))
+            .unwrap_or_else(|| "Kafka Client".to_string());
+        let bounds = Bounds::centered(None, size(px(1360.0), px(880.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(init_title.into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            window_min_size: Some(size(px(1100.0), px(700.0))),
+            inactive_frame_interval: None,
+            ..Default::default()
+        };
+        let rt = self._rt.clone();
+        let core = self.core.clone();
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| KafkaApp::new(rt, core, initial_conn, window, cx))
+        }).detach();
+    }
+
+    pub(crate) fn load_topics(&mut self, cx: &mut Context<Self>) {
+        let Some(cid) = self.active_conn_id.clone() else {
+            self.topics.clear();
+            cx.notify();
+            return;
+        };
         let core = self.core.clone();
         let show_internal = self.show_internal_topics;
-        self.spawn_bg(cx, async move { core.list_topics(show_internal).await }, |view, res, cx| {
+        let cid_check = cid.clone();
+        self.spawn_bg(cx, async move { core.list_topics(&cid, show_internal).await }, move |view, res, cx| {
+            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) {
+                return;
+            }
             match res {
                 Ok(topics) => view.topics = topics,
                 Err(e) => view.notice = Some((true, e)),
@@ -509,14 +625,22 @@ impl KafkaApp {
         self.topic_detail = None;
         self.topic_offsets = Vec::new();
         self.topic_configs = Vec::new();
+        let Some(cid) = self.active_conn_id.clone() else {
+            self.notice = Some((true, ch("请先选择激活的连接", "Select an active connection first").to_string()));
+            return;
+        };
         let core = self.core.clone();
         let t1 = t.clone();
+        let cid_check = cid.clone();
         self.spawn_bg(cx, async move {
-            let detail = core.describe_topic(&t1).await;
-            let offsets = core.topic_offsets(&t1).await;
-            let configs = core.topic_configs(&t1).await;
+            let detail = core.describe_topic(&cid, &t1).await;
+            let offsets = core.topic_offsets(&cid, &t1).await;
+            let configs = core.topic_configs(&cid, &t1).await;
             (detail, offsets, configs)
         }, move |view, (detail, offsets, configs), cx| {
+            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) {
+                return;
+            }
             if let Err(ref e) = detail {
                 view.notice = Some((true, e.clone()));
             }
@@ -541,8 +665,11 @@ impl KafkaApp {
     }
 
     pub(crate) fn load_group_detail_inner(&self, gid: String, filter: Option<String>, cx: &mut Context<Self>) {
+        let Some(cid) = self.active_conn_id.clone() else { return; };
+        let cid_check = cid.clone();
         let core = self.core.clone();
-        self.spawn_bg(cx, async move { core.describe_group(&gid, filter).await }, |view, res, cx| {
+        self.spawn_bg(cx, async move { core.describe_group(&cid, &gid, filter).await }, move |view, res, cx| {
+            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) { return; }
             match res {
                 Ok(d) => view.group_detail = Some(d),
                 Err(e) => {
@@ -554,9 +681,16 @@ impl KafkaApp {
         });
     }
 
-    pub(crate) fn load_groups(&self, cx: &mut Context<Self>) {
+    pub(crate) fn load_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(cid) = self.active_conn_id.clone() else {
+            self.groups.clear();
+            cx.notify();
+            return;
+        };
+        let cid_check = cid.clone();
         let core = self.core.clone();
-        self.spawn_bg(cx, async move { core.list_groups().await }, |view, res, cx| {
+        self.spawn_bg(cx, async move { core.list_groups(&cid).await }, move |view, res, cx| {
+            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) { return; }
             match res {
                 Ok(g) => view.groups = g,
                 Err(e) => {
@@ -602,19 +736,11 @@ impl KafkaApp {
                     match id {
                         "dashboard" => {
                             view.page = Page::Dashboard;
-                            if view.overview.is_none() {
-                                let core = view.core.clone();
-                                view.spawn_bg(cx, async move { core.cluster_overview().await }, |v, res, _cx| {
-                                    match res {
-                                        Ok(o) => v.overview = Some(o),
-                                        Err(e) => v.notice = Some((true, e)),
-                                    }
-                                });
-                            }
+                            view.reload_overview(cx);
                         }
                         "connections" => {
                             view.page = Page::Connections;
-                            view.reload_connections_and_topics(cx);
+                            view.refresh_connections_list(cx);
                         }
                         "topics" => {
                             view.page = Page::Topics;
@@ -666,22 +792,7 @@ impl KafkaApp {
                 .on_change(move |val: &SharedString, _window, cx| {
                     let id = val.to_string();
                     v_switch.update(cx, |v, cx| {
-                        let core = v.core.clone();
-                        v.spawn_bg(cx, async move { core.use_connection(&id).await }, |v, res, cx| {
-                            match res {
-                                Ok(()) => {
-                                    v.notice = None;
-                                    v.topics.clear();
-                                    v.overview = None;
-                                    v.reload_connections_and_topics(cx);
-                                }
-                                Err(e) => {
-                                    v.notice = Some((true, e.clone()));
-                                    v.toast(cx, e, Severity::Danger);
-                                }
-                            }
-                            cx.notify();
-                        });
+                        v.switch_connection_in_window(&id, cx);
                     });
                 });
             if let Some(ref id) = self.active_conn_id {
@@ -730,6 +841,10 @@ impl KafkaApp {
             .bg(colors.overlay)
             .shadow_md()
             .occlude()
+            .child(item_btn("menu-new-window", ch("打开新窗口", "Open New Window").to_string(), IconName::AppWindow, Box::new(|v, cx| {
+                let cid = v.active_conn_id.clone();
+                v.open_new_window(cid, cx);
+            })))
             .child(item_btn("menu-runtime-logs", logs_label, IconName::Bug, Box::new(|v, _cx| {
                 v.return_page = Some(v.page.clone());
                 v.page = Page::Logs;
@@ -900,6 +1015,14 @@ impl KafkaApp {
 
 impl Render for KafkaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title_now = self.active_conn_id.as_ref()
+            .and_then(|id| self.connections.iter().find(|c| &c.id == id).map(|c| c.name.clone()))
+            .map(|n| format!("Kafka Client - {n}"))
+            .unwrap_or_else(|| "Kafka Client".to_string());
+        if self.last_set_window_title.as_deref() != Some(title_now.as_str()) {
+            window.set_window_title(&title_now);
+            self.last_set_window_title = Some(title_now);
+        }
         if let Some(modal) = self.pending_modal.take() {
             self.modal = modal;
         }
