@@ -302,6 +302,7 @@ pub struct KafkaApp {
     pub(crate) error_badge_count: usize,
 
     pub(crate) detail_text: Entity<TextInput>,
+    pub(crate) detail_scroll: gpui::ScrollHandle,
 
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -545,7 +546,8 @@ impl KafkaApp {
             log_keyword_text: String::new(),
             error_badge_count: 0,
 
-            detail_text: cx.new(|cx| TextInput::new(window, cx).multi_line(12, 28).placeholder("消息内容").highlighter(json_highlights)),
+            detail_text: cx.new(|cx| TextInput::new(window, cx).multi_line(10, 20_000).placeholder("消息内容").highlighter(json_highlights)),
+            detail_scroll: gpui::ScrollHandle::new(),
 
             _subscriptions: subscriptions,
         };
@@ -858,7 +860,12 @@ impl KafkaApp {
         } else {
             crate::ui_helpers::pretty_json(&msg.value)
         };
-        self.set_input(&self.detail_text, &content, cx);
+        self.detail_text.update(cx, |t, cx| {
+            t.set_text(content, cx);
+            t.select(0..0, cx);
+            cx.notify();
+        });
+        self.detail_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         self.modal = ModalState::MessageDetail(msg.clone());
         cx.notify();
     }

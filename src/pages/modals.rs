@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use ely_core::buttons::Button;
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::{Choice, Input, Select};
+use ely_core::layout::ScrollArea;
 use ely_core::overlays::{AlertDialog, ConfirmDialog, Dialog};
 use ely_core::primitives::Severity;
 use ely_core::theme::ActiveTheme;
@@ -262,11 +263,10 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
 
         ModalState::MessageDetail(msg) => {
             let view_close = cx.entity();
-            let view_close_btn = cx.entity();
-            let view_copy = cx.entity();
             let colors = cx.theme().colors.clone();
 
             let copy_val = msg.value.clone();
+            let toaster_copy = app.toaster.clone();
             let key_line = msg.key.clone().unwrap_or_else(|| "-".into());
             let headers_line = msg.headers.as_ref()
                 .and_then(|h| serde_json::to_string_pretty(h).ok())
@@ -275,7 +275,7 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
             let body = div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_2()
                 .w_full()
                 .child(
                     div()
@@ -289,33 +289,38 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                         .child(Badge::new(fmt_ts(msg.timestamp)).tone(Tone::Neutral))
                         .children(msg.value_base64.is_some().then(|| Badge::new("非 UTF-8 二进制（已附 Base64）").tone(Tone::Warning))),
                 )
-                .child(labeled_field("Key", div().text_size(px(13.0)).font_family(cx.theme().mono_family.clone()).child(short_text(&key_line, 400)), cx))
-                .child(labeled_field("Headers", div().text_size(px(12.0)).font_family(cx.theme().mono_family.clone()).child(short_text(&headers_line, 500)), cx))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_size(px(12.0)).text_color(colors.fg_muted).child("Value（支持选中复制与 JSON 高亮）"))
-                        .child(
-                            div()
-                                .font_family(cx.theme().mono_family.clone())
-                                .child(Input::new(&app.detail_text)),
-                        ),
+                        .max_h(px(64.0))
+                        .overflow_hidden()
+                        .child(labeled_field("Key", div().text_size(px(12.5)).font_family(cx.theme().mono_family.clone()).child(short_text(&key_line, 300)), cx)),
+                )
+                .child(
+                    div()
+                        .max_h(px(64.0))
+                        .overflow_hidden()
+                        .child(labeled_field("Headers", div().text_size(px(12.0)).font_family(cx.theme().mono_family.clone()).child(short_text(&headers_line, 400)), cx)),
                 )
                 .child(
                     div()
                         .flex()
-                        .justify_end()
-                        .gap_2()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(div().text_size(px(12.0)).text_color(colors.fg_muted).child(ch("Value（支持选中复制与 JSON 高亮）", "Value (select to copy, JSON highlighted)")))
                         .child(
-                            Button::new("md-copy", tr("复制 Value")).on_click(move |_, _, cx| {
-                                view_copy.update(cx, |_, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_val.clone()));
-                                });
-                            }),
-                        )
-                        .child(Button::new("md-close", tr("关闭")).on_click(move |_, _, cx| close_modal(&view_close_btn, cx))),
+                            ScrollArea::new("md-val-scroll")
+                                .vertical()
+                                .shadows()
+                                .track_scroll(&app.detail_scroll)
+                                .w_full()
+                                .h(px(340.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .font_family(cx.theme().mono_family.clone())
+                                        .child(Input::new(&app.detail_text)),
+                                ),
+                        ),
                 );
 
             Some(
@@ -323,7 +328,20 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                     close_modal(&view_close, cx);
                 })
                 .width(px(880.0))
+                .height(px(720.0))
+                .close_button(true)
                 .child(body)
+                .action(move |_close| {
+                    Button::new("md-copy", tr("复制 Value")).primary().on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_val.clone()));
+                        toaster_copy.update(cx, |t, cx| {
+                            t.push(ely_core::feedback::Toast::new("已复制 Value 到剪贴板"), cx);
+                        });
+                    })
+                })
+                .action(|close| {
+                    Button::new("md-close", tr("关闭")).on_click(move |_, window, cx| close(window, cx))
+                })
                 .into_any_element(),
             )
         }
