@@ -9,10 +9,9 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::kafka::cluster_service::{self, ClusterOverview};
 use crate::kafka::connection_manager::{ConnectionManager, ConnectionTestResult};
-use crate::kafka::consumer_service::{ConsumerOptions, ConsumerService, ConsumedMessage, FetchMessagesOptions};
+use crate::kafka::consumer_service::{ConsumerService, ConsumedMessage, FetchMessagesOptions};
 use crate::kafka::group_service::{self, ConsumerGroupDetail, ConsumerGroupInfo};
-use crate::kafka::import_export_service::{self, ExportOptions, ImportExportProgress, ImportOptions};
-use crate::kafka::producer_service::{self, KafkaMessage, SendResult};
+use crate::kafka::export_service::{self, ExportOptions, ExportProgress};
 use crate::kafka::topic_service::{self, ConfigEntryInfo, PartitionOffset, TopicDetail, TopicInfo};
 use crate::logging::log_service::LogService;
 use crate::store::connection_store::{ConnectionRecord, ConnectionStore};
@@ -37,7 +36,7 @@ impl KafkaCore {
             store: RwLock::new(store),
             log_service,
             conn_mgr: Arc::new(RwLock::new(ConnectionManager::new())),
-            consumer_svc: Arc::new(RwLock::new(ConsumerService::new(events_tx.clone()))),
+            consumer_svc: Arc::new(RwLock::new(ConsumerService::new())),
             cancel_flags: Arc::new(RwLock::new(HashMap::new())),
             events_tx,
             data_dir,
@@ -59,7 +58,7 @@ impl KafkaCore {
         let conn = self.active_conn().await?;
         if conn.read_only {
             tracing::warn!(conn = %conn.name, "Blocked write operation because connection is in read-only mode");
-            return Err(format!("连接「{}」已开启只读保护，已禁止写入操作（生产发送、批量导入、新建 Topic）。", conn.name));
+            return Err(format!("连接「{}」已开启只读保护，已禁止写入操作（新建 Topic）。", conn.name));
         }
         Ok(conn)
     }
@@ -74,7 +73,7 @@ impl KafkaCore {
     }
 
     pub async fn shutdown(&self) {
-        self.consumer_svc.write().await.stop_all().await;
+        self.consumer_svc.write().await.clear_fetch_cache();
         self.conn_mgr.write().await.close_all();
     }
 
@@ -124,7 +123,7 @@ impl KafkaCore {
         };
         let conn = conn.ok_or("连接不存在")?;
         tracing::info!(conn_id = %id, "Activating connection");
-        self.consumer_svc.write().await.stop_all().await;
+        self.consumer_svc.write().await.clear_fetch_cache();
         {
             let conn_mgr = Arc::clone(&self.conn_mgr);
             let conn_clone = conn.clone();
@@ -224,60 +223,6 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
         .map_err(|e| format!("Join error: {e}"))?
     }
 
-    pub async fn send_message(&self, msg: KafkaMessage, compression: Option<String>) -> Result<SendResult, String> {
-        let conn = self.ensure_writable().await?;
-        let producer = {
-            let mut mgr = self.conn_mgr.write().await;
-            mgr.get_producer(&conn.id, &conn, compression.as_deref())?
-        };
-        producer_service::send_message(&producer, &msg).await
-    }
-
-    pub async fn send_batch(&self, msgs: Vec<KafkaMessage>, compression: Option<String>) -> Result<(usize, usize, Vec<String>), String> {
-        if msgs.is_empty() {
-            return Ok((0, 0, vec![]));
-        }
-        let conn = self.ensure_writable().await?;
-        let producer = {
-            let mut mgr = self.conn_mgr.write().await;
-            mgr.get_producer(&conn.id, &conn, compression.as_deref())?
-        };
-        let mut ok_count = 0usize;
-        let mut err_count = 0usize;
-        let mut sample_errors: Vec<String> = Vec::new();
-        for msg in &msgs {
-            match producer_service::send_message(&producer, msg).await {
-                Ok(_) => ok_count += 1,
-                Err(e) => {
-                    err_count += 1;
-                    if sample_errors.len() < 5 {
-                        sample_errors.push(e);
-                    }
-                }
-            }
-        }
-        Ok((ok_count, err_count, sample_errors))
-    }
-
-    // ---- 实时消费 ----
-
-    pub async fn start_consumer(&self, opts: ConsumerOptions) -> Result<String, String> {
-        tracing::info!(topic = %opts.topic, partition = ?opts.partition, start_offset = ?opts.from_offset, from_beginning = ?opts.from_beginning, "Starting live consumer session");
-        let (conn, admin) = self.active_admin().await?;
-        let mut svc = self.consumer_svc.write().await;
-        svc.start(&conn, &opts, &admin).await
-    }
-
-    pub async fn stop_consumer(&self, consumer_id: &str) {
-        self.consumer_svc.write().await.stop(consumer_id).await;
-    }
-
-    pub async fn stop_all_consumers(&self) {
-        self.consumer_svc.write().await.stop_all().await;
-    }
-
-    // ---- 消费者组 ----
-
     pub async fn list_groups(&self) -> Result<Vec<ConsumerGroupInfo>, String> {
         let (_, admin) = self.active_admin().await?;
         tokio::task::spawn_blocking(move || group_service::list_groups(&admin))
@@ -293,7 +238,7 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
             .map_err(|e| format!("Join error: {e}"))?
     }
 
-    // ---- 导入导出 ----
+    // ---- 消息导出 ----
 
     pub async fn start_export(&self, opts: ExportOptions) -> Result<(), String> {
         if opts.topic.trim().is_empty() {
@@ -321,47 +266,40 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
             };
             match fetch_result {
                 Ok(messages) => {
-                    match import_export_service::write_export_file(
+                    match export_service::write_export_file(
                         &events_tx,
                         &messages,
                         &opts.format,
                         &opts.save_path,
-                        &opts.topic,
                         Arc::clone(&cancel),
                     ) {
                         Ok(count) => {
-                            let _ = events_tx.send(CoreEvent::ExportProgress(ImportExportProgress {
+                            let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
                                 status: "completed".into(),
                                 current: count,
                                 total: count,
                                 percent: 100.0,
                                 error: None,
-                                error_count: None,
-                                success_count: None,
                             }));
                         }
                         Err(e) => {
-                            let _ = events_tx.send(CoreEvent::ExportProgress(ImportExportProgress {
+                            let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
                                 status: "error".into(),
                                 current: 0,
                                 total: 0,
                                 percent: 0.0,
                                 error: Some(e),
-                                error_count: None,
-                                success_count: None,
                             }));
                         }
                     }
                 }
                 Err(e) => {
-                    let _ = events_tx.send(CoreEvent::ExportProgress(ImportExportProgress {
+                    let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
                         status: "error".into(),
                         current: 0,
                         total: 0,
                         percent: 0.0,
                         error: Some(e),
-                        error_count: None,
-                        success_count: None,
                     }));
                 }
             }
@@ -370,48 +308,8 @@ tracing::info!(topic = %topic, partitions, replication, "Creating topic");
         Ok(())
     }
 
-    pub async fn start_import(&self, opts: ImportOptions) -> Result<(), String> {
-        if opts.topic.trim().is_empty() {
-            return Err("Topic 名称不能为空".into());
-        }
-        if opts.file_path.trim().is_empty() {
-            return Err("文件路径不能为空".into());
-        }
-        if !PathBuf::from(&opts.file_path).exists() {
-            return Err(format!("文件不存在: {}", opts.file_path));
-        }
-        let conn = self.ensure_writable().await?;
-        let producer = {
-            let mut mgr = self.conn_mgr.write().await;
-            mgr.get_producer(&conn.id, &conn, None)?
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel_flags.write().await.insert("import".into(), Arc::clone(&cancel));
-        let events_tx = self.events_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = import_export_service::import_messages(&events_tx, &conn, producer.as_ref(), &opts, cancel) {
-                let _ = events_tx.send(CoreEvent::ImportProgress(ImportExportProgress {
-                    status: "error".into(),
-                    current: 0,
-                    total: 0,
-                    percent: 0.0,
-                    error: Some(e),
-                    error_count: None,
-                    success_count: None,
-                }));
-            }
-        });
-        Ok(())
-    }
-
     pub async fn cancel_export(&self) {
         if let Some(flag) = self.cancel_flags.read().await.get("export") {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
-
-    pub async fn cancel_import(&self) {
-        if let Some(flag) = self.cancel_flags.read().await.get("import") {
             flag.store(true, Ordering::Relaxed);
         }
     }

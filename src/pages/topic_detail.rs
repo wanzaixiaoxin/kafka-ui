@@ -65,11 +65,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
     let tname = topic_name.to_string();
 
     let v_back = view.clone();
-    let t_prod = tname.clone();
-    let t_cons = tname.clone();
     let t_reload = tname.clone();
-    let v_prod = view.clone();
-    let v_cons = view.clone();
     let v_reload = view.clone();
 
     let header = div()
@@ -93,14 +89,6 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
             div()
                 .flex()
                 .gap_2()
-                .child(Button::new("td-go-prod", ch("发送消息", "Produce")).on_click(move |_, _, cx| {
-                    let n = t_prod.clone();
-                    v_prod.update(cx, |v, cx| v.go_produce(&n, cx));
-                }))
-                .child(Button::new("td-go-cons", ch("实时消费", "Live Consume")).on_click(move |_, _, cx| {
-                    let n = t_cons.clone();
-                    v_cons.update(cx, |v, cx| v.go_consume(&n, cx));
-                }))
                 .child(Button::new("td-reload", ch("刷新详情", "Refresh")).on_click(move |_, _, cx| {
                     v_reload.update(cx, |v, cx| v.open_topic_detail(&t_reload, cx));
                 })),
@@ -182,6 +170,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
             root = root.child(section_card(ch("Topic 配置（只读）", "Topic Configs (read-only)"), card, cx));
         }
         _ => {
+            let v_export_msgs = view.clone();
             let v_fetch = view.clone();
             let tn_fetch = topic_name.to_string();
 
@@ -196,6 +185,13 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .on_change({
                     let v = view.clone();
                     move |val, _, cx| v.update(cx, |v, cx| { v.td_part_sel = val.to_string(); cx.notify(); })
+                });
+
+            let export_btn = Button::new("td-export-view", ch("导出本次结果", "Export Results"))
+                .disabled(app.td_messages.is_empty())
+                .on_click(move |_, _, cx| {
+                    let msgs = v_export_msgs.read(cx).td_messages.clone();
+                    v_export_msgs.update(cx, |v, cx| export_messages_jsonl(v, cx, &msgs));
                 });
 
             let fetch_btn = Button::new("td-fetch-btn", ch("拉取消息", "Fetch"))
@@ -215,7 +211,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                         let limit = opt_i64(&lim_t).unwrap_or(50).max(1) as u32;
                         let opts = FetchMessagesOptions {
                             topic: tn_fetch.clone(),
-                            partition: if part_str == "all" { None } else { part_str.parse::<i32>().ok() },
+                            partition: if part_str == "all" { None } else { opt_i32(&part_str) },
                             offset: if off_t.trim().is_empty() { None } else { Some(off_t.trim().to_string()) },
                             from_beginning: Some(v.td_from_beginning),
                             limit: Some(limit),
@@ -265,6 +261,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                         .child(div().w(px(200.0)).child(labeled_field(ch("起始 Offset", "Start Offset"), Input::new(&app.td_fetch_offset), cx)))
                         .child(div().w(px(120.0)).child(labeled_field(ch("条数", "Count"), Input::new(&app.td_fetch_limit), cx)))
                         .child(div().flex_1())
+                        .child(export_btn)
                         .child(adv_btn)
                         .child(fetch_btn),
                 )
@@ -320,7 +317,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
             let msg_hint = if app.td_loading_msgs {
                 ch("正在拉取消息…", "Fetching messages...").to_string()
             } else {
-                format!("{} ({})", msgs_len_label(app.td_messages.len()), ch("点击「详情」查看完整 JSON 与重发", "Click Details for full JSON or resend"))
+                format!("{} ({})", msgs_len_label(app.td_messages.len()), ch("点击「详情」查看完整 JSON 与 Headers", "Click Details for full JSON and headers"))
             };
 
             root = root.child(section_card(ch("查询条件", "Query Options"), filter_rows, cx));

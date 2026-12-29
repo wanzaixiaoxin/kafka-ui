@@ -4,23 +4,13 @@ pub mod security;
 pub mod service;
 pub mod store;
 
-use kafka::consumer_service::ConsumedMessage;
-use kafka::import_export_service::ImportExportProgress;
+use kafka::export_service::ExportProgress;
 use logging::log_service::LogEntry;
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     ConnectionChanged(String),
-    LiveMessage {
-        consumer_id: String,
-        message: ConsumedMessage,
-    },
-    LiveError {
-        consumer_id: String,
-        error: String,
-    },
-    ImportProgress(ImportExportProgress),
-    ExportProgress(ImportExportProgress),
+    ExportProgress(ExportProgress),
     Log(LogEntry),
 }
 

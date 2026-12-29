@@ -5,7 +5,6 @@ use std::time::Duration;
 use rdkafka::admin::AdminClient;
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
-use rdkafka::producer::FutureProducer;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -30,7 +29,6 @@ pub struct BrokerInfo {
 
 pub struct ConnectionManager {
     admins: HashMap<String, Arc<AdminClient<DefaultClientContext>>>,
-    producers: HashMap<String, Arc<FutureProducer<DefaultClientContext>>>,
 }
 
 pub fn apply_security_config(conn: &ConnectionRecord, config: &mut ClientConfig) {
@@ -100,7 +98,6 @@ impl ConnectionManager {
     pub fn new() -> Self {
         Self {
             admins: HashMap::new(),
-            producers: HashMap::new(),
         }
     }
 
@@ -162,47 +159,18 @@ impl ConnectionManager {
             .inner()
             .fetch_metadata(None, Duration::from_secs(5))
             .map_err(|e| format!("元数据获取失败: {e}"))?;
-        let _ = self.get_producer(conn_id, conn, None)?;
         Ok(())
-    }
-
-    pub fn get_producer(&mut self, conn_id: &str, conn: &ConnectionRecord, compression: Option<&str>) -> Result<Arc<FutureProducer<DefaultClientContext>>, String> {
-        let key = format!("{}:{}", conn_id, compression.unwrap_or("default"));
-        if let Some(producer) = self.producers.get(&key) {
-            return Ok(Arc::clone(producer));
-        }
-
-        let mut config = Self::build_config(conn);
-        config.set("acks", "all");
-        config.set("message.timeout.ms", "30000");
-        config.set("batch.num.messages", "100");
-        config.set("batch.size", "16384");
-        config.set("linger.ms", "5");
-        if let Some(comp) = compression.filter(|c| !c.is_empty()) {
-            config.set("compression.type", comp);
-        }
-
-        let producer: FutureProducer = config
-            .create()
-            .map_err(|e| format!("Failed to create producer: {e}"))?;
-
-        let producer = Arc::new(producer);
-        self.producers.insert(key, Arc::clone(&producer));
-        Ok(producer)
     }
 
     pub fn disconnect(&mut self, conn_id: &str) {
         self.admins.remove(conn_id);
-        self.producers.retain(|k, _| !k.starts_with(&format!("{conn_id}:")));
         info!("Disconnected resources for connection {}", conn_id);
     }
 
     pub fn close_all(&mut self) {
         let admin_count = self.admins.len();
-        let producer_count = self.producers.len();
         self.admins.clear();
-        self.producers.clear();
-        warn!("Closed all Kafka connections ({admin_count} admins, {producer_count} producers)");
+        warn!("Closed all Kafka connections ({admin_count} admins)");
     }
 }
 

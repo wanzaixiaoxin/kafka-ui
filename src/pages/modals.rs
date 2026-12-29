@@ -260,11 +260,9 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
             let view_close = cx.entity();
             let view_close_btn = cx.entity();
             let view_copy = cx.entity();
-            let view_forward = cx.entity();
             let colors = cx.theme().colors.clone();
 
             let copy_val = msg.value.clone();
-            let msg_for_forward = msg.clone();
             let key_line = msg.key.clone().unwrap_or_else(|| "-".into());
             let headers_line = msg.headers.as_ref()
                 .and_then(|h| serde_json::to_string_pretty(h).ok())
@@ -313,28 +311,6 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                                 });
                             }),
                         )
-                        .child(
-                            Button::new("md-forward", tr("重发到 Producer")).primary().on_click(move |_, _, cx| {
-                                let m = msg_for_forward.clone();
-                                view_forward.update(cx, |v, cx| {
-                                    v.modal = ModalState::None;
-                                    v.go_produce(&m.topic, cx);
-                                    v.set_input(&v.prod_value, &m.value, cx);
-                                    if let Some(ref k) = m.key {
-                                        v.set_input(&v.prod_key, k, cx);
-                                    }
-                                    if let Some(ref b64) = m.value_base64 {
-                                        v.prod_b64 = true;
-                                        v.set_input(&v.prod_value, b64, cx);
-                                    }
-                                    if let Some(ref h) = m.headers {
-                                        let htext = h.iter().map(|(k, val)| format!("{k}={val}")).collect::<Vec<_>>().join("\n");
-                                        v.set_input(&v.prod_headers, &htext, cx);
-                                    }
-                                    v.toast(cx, "消息内容已填入消息生产页，可直接发送", Severity::Success);
-                                });
-                            }),
-                        )
                         .child(Button::new("md-close", tr("关闭")).on_click(move |_, _, cx| close_modal(&view_close_btn, cx))),
                 );
 
@@ -365,7 +341,7 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                         .flex_col()
                         .gap_2()
                         .child(div().text_size(px(18.0)).font_weight(gpui::FontWeight::BOLD).child(format!("Kafka Client v{}", env!("CARGO_PKG_VERSION"))))
-                        .child(muted_line(ch("简洁高效的原生桌面 Kafka 客户端，支持 Topic 管理、消息生产消费、消费者组监控与日常运维。", "A clean, native desktop client for everyday Kafka development and operations."), &cx.theme().colors.fg_muted)),
+                        .child(muted_line(ch("专注于 Topic 消息浏览与导出、消费者组消费滞后分析的原生桌面客户端。", "A native desktop client focused on topic message browsing, export and consumer lag inspection."), &cx.theme().colors.fg_muted)),
                 )
                 .child(labeled_field(ch("本地数据目录", "Local Data Directory"), div().text_size(px(12.5)).child(data_dir_str), cx))
                 .child(muted_line(ch("连接配置保存于 data.json，运行日志记录在同目录 app.log 中。第三方组件许可证可在「开源许可声明」中查看。", "Connection profiles are stored in data.json and runtime logs in app.log. Third-party notices are available from the license viewer."), &cx.theme().colors.fg_muted))

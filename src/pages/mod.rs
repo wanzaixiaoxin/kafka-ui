@@ -1,12 +1,10 @@
 pub mod connections;
-pub mod consumer;
 pub mod dashboard;
 pub mod feedback;
 pub mod groups;
-pub mod import_export;
+pub mod export;
 pub mod logs;
 pub mod modals;
-pub mod producer;
 pub mod settings;
 pub mod topic_detail;
 pub mod topics;

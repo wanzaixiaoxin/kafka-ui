@@ -3,32 +3,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use rdkafka::consumer::{BaseConsumer, Consumer, DefaultConsumerContext, StreamConsumer};
+use rdkafka::consumer::{BaseConsumer, Consumer, DefaultConsumerContext};
 use rdkafka::message::{BorrowedMessage, Headers, Message};
 use rdkafka::{Offset, TopicPartitionList};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, RwLock};
-use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::kafka::connection_manager::build_config_for_record;
 use crate::store::connection_store::ConnectionRecord;
-use crate::CoreEvent;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConsumerOptions {
-    pub topic: String,
-    pub partition: Option<i32>,
-    #[serde(rename = "fromBeginning")]
-    pub from_beginning: Option<bool>,
-    #[serde(rename = "fromOffset")]
-    pub from_offset: Option<String>,
-    #[serde(default)]
-    pub group_id: Option<String>,
-    #[serde(default)]
-    pub read_committed: Option<bool>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FetchMessagesOptions {
@@ -85,7 +67,10 @@ pub fn to_consumed_message(msg: &BorrowedMessage<'_>) -> ConsumedMessage {
         for i in 0..h.count() {
             let header = h.get(i);
             let raw = header.value.unwrap_or(&[]);
-            let v = match std::str::from_utf8(raw) { Ok(s) => s.to_string(), Err(_) => BASE64.encode(raw) };
+            let v = match std::str::from_utf8(raw) {
+                Ok(s) => s.to_string(),
+                Err(_) => BASE64.encode(raw),
+            };
             map.insert(header.key.to_string(), v);
         }
         map
@@ -103,139 +88,18 @@ pub fn to_consumed_message(msg: &BorrowedMessage<'_>) -> ConsumedMessage {
     }
 }
 
-struct LiveSession {
-    cancel_tx: mpsc::Sender<()>,
-}
-
 struct FetchConsumerCache {
     consumer: Arc<BaseConsumer<DefaultConsumerContext>>,
 }
 
 pub struct ConsumerService {
-    sessions: Arc<RwLock<HashMap<String, LiveSession>>>,
     fetch_consumers: HashMap<String, FetchConsumerCache>,
-    events_tx: tokio::sync::broadcast::Sender<CoreEvent>,
 }
 
 impl ConsumerService {
-    pub fn new(events_tx: tokio::sync::broadcast::Sender<CoreEvent>) -> Self {
+    pub fn new() -> Self {
         Self {
-            sessions: Arc::new(RwLock::new(HashMap::new())),
             fetch_consumers: HashMap::new(),
-            events_tx,
-        }
-    }
-
-    pub async fn start(
-        &mut self,
-        conn: &ConnectionRecord,
-        opts: &ConsumerOptions,
-        admin: &rdkafka::admin::AdminClient<rdkafka::client::DefaultClientContext>,
-    ) -> Result<String, String> {
-        if opts.topic.trim().is_empty() {
-            return Err("消费 Topic 不能为空".into());
-        }
-        let topic = opts.topic.clone();
-        let consumer_id = Uuid::new_v4().to_string();
-
-        let partition_ids: Vec<i32> = if let Some(p) = opts.partition {
-            vec![p]
-        } else {
-            let metadata = admin
-                .inner()
-                .fetch_metadata(Some(&topic), Duration::from_secs(10))
-                .map_err(|e| format!("获取 Topic 元数据失败: {e}"))?;
-            let t = metadata
-                .topics()
-                .iter()
-                .find(|t| t.name() == topic)
-                .ok_or_else(|| format!("Topic 不存在: {topic}"))?;
-            t.partitions().iter().map(|p| p.id()).collect()
-        };
-        if partition_ids.is_empty() {
-            return Err(format!("Topic '{topic}' 没有可消费的分区"));
-        }
-
-        let mut config = build_config_for_record(conn)?;
-        let gid = opts
-            .group_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("kafka-gui-live-{}", &consumer_id[..8]));
-        config.set("group.id", &gid);
-        config.set("enable.auto.commit", "false");
-        config.set("enable.auto.offset.store", "false");
-        config.set("auto.offset.reset", "earliest");
-        if opts.read_committed.unwrap_or(false) {
-            config.set("isolation.level", "read_committed");
-        }
-
-        let start_off = if let Some(ref off_str) = opts.from_offset.as_ref().filter(|s| !s.trim().is_empty()) {
-            Offset::Offset(off_str.trim().parse::<i64>().map_err(|_| format!("无效的 Offset: {off_str}"))?)
-        } else if opts.from_beginning.unwrap_or(false) {
-            Offset::Beginning
-        } else {
-            Offset::End
-        };
-
-        let mut tpl = TopicPartitionList::new();
-        for pid in &partition_ids {
-            tpl.add_partition_offset(&topic, *pid, start_off)
-                .map_err(|e| format!("添加分区 Offset 失败: {e}"))?;
-        }
-
-        let consumer: StreamConsumer<DefaultConsumerContext> = config
-            .create()
-            .map_err(|e| format!("创建消费者失败: {e}"))?;
-        consumer
-            .assign(&tpl)
-            .map_err(|e| format!("分配分区失败: {e}"))?;
-
-        let (cancel_tx, mut cancel_rx) = mpsc::channel::<()>(1);
-        let events_tx = self.events_tx.clone();
-        let cid_for_task = consumer_id.clone();
-        let topic_for_log = topic.clone();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = cancel_rx.recv() => {
-                        info!("Live consumer {} for topic {} stopped", &cid_for_task[..8], topic_for_log);
-                        break;
-                    }
-                    result = consumer.recv() => {
-                        match result {
-                            Ok(msg) => {
-                                let cm = to_consumed_message(&msg);
-                                let _ = events_tx.send(CoreEvent::LiveMessage {
-                                    consumer_id: cid_for_task.clone(),
-                                    message: cm,
-                                });
-                            }
-                            Err(e) => {
-                                warn!("Live consumer recv error: {}", e);
-                                let _ = events_tx.send(CoreEvent::LiveError {
-                                    consumer_id: cid_for_task.clone(),
-                                    error: e.to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        self.sessions.write().await.insert(consumer_id.clone(), LiveSession { cancel_tx });
-        info!("Started live session {} on topic={} partitions={:?} group={} start={:?}", &consumer_id[..8], topic, partition_ids, gid, start_off);
-        Ok(consumer_id)
-    }
-
-    pub async fn stop(&mut self, consumer_id: &str) {
-        if let Some(session) = self.sessions.write().await.remove(consumer_id) {
-            let _ = session.cancel_tx.try_send(());
-            info!("Stopped session {}", &consumer_id[..8]);
         }
     }
 
@@ -279,7 +143,7 @@ impl ConsumerService {
             let broker_host = broker.host();
             let broker_port = broker.port();
             let broker_is_local = broker_host == "localhost" || broker_host == "127.0.0.1" || broker_host.starts_with("127.");
-            let broker_in_bootstrap = bootstrap_hosts.iter().any(|h| *h == broker_host);
+
             if broker_is_local && !bootstrap_is_local {
                 let advertised = format!("{}:{}", broker_host, broker_port);
                 let suggested_host = bootstrap_hosts.first().unwrap_or(&"<您的IP>");
@@ -288,16 +152,10 @@ impl ConsumerService {
                     conn.brokers.join(", "), advertised, suggested_host, broker_port
                 ));
                 localhost_fallback_bootstrap = Some(format!("localhost:{}", broker_port));
-            } else if !bootstrap_is_local && !broker_is_local && !broker_in_bootstrap {
-                address_mismatch_warnings.push(format!(
-                    "bootstrap={} advertised={} (可能不在同一网络)",
-                    conn.brokers.join(", "), format_args!("{}:{}", broker_host, broker_port)
-                ));
             }
         }
 
         let mut high_map: HashMap<i32, i64> = HashMap::new();
-        let mut low_map: HashMap<i32, i64> = HashMap::new();
         let mut total_expected = 0i64;
         let mut offsets = Vec::new();
         for p in topic_meta.partitions() {
@@ -309,7 +167,6 @@ impl ConsumerService {
                 .inner()
                 .fetch_watermarks(&topic, pid, Duration::from_secs(10))
                 .map_err(|e| format!("[步骤2失败] 获取分区 {pid} 水位失败: {e}"))?;
-            low_map.insert(pid, low);
             high_map.insert(pid, high);
             let start = if let Some(ref off) = opts.offset {
                 off.parse::<i64>().unwrap_or(low)
@@ -356,10 +213,11 @@ impl ConsumerService {
             } else {
                 let mut config = build_config_for_record(conn)?;
                 config.set("bootstrap.servers", bootstrap);
-                let group_id = format!("fetch-{}", Uuid::new_v4().to_string().split('-').next().unwrap_or("x"));
+                let group_id = format!("fetch-{}", uuid::Uuid::new_v4().to_string().split('-').next().unwrap_or("x"));
                 config
                     .set("group.id", &group_id)
                     .set("enable.auto.commit", "false")
+                    .set("enable.auto.offset.store", "false")
                     .set("auto.offset.reset", "earliest")
                     .set("fetch.min.bytes", "1")
                     .set("fetch.wait.max.ms", "500")
@@ -374,7 +232,7 @@ impl ConsumerService {
                 let c: BaseConsumer<DefaultConsumerContext> = match config.create_with_context(DefaultConsumerContext) {
                     Ok(c) => c,
                     Err(e) => {
-                        last_error = Some(format!("[步骤3失败] 创建 BaseConsumer 失败: {e}"));
+                        last_error = Some(format!("创建拉取客户端失败: {e}"));
                         continue;
                     }
                 };
@@ -403,14 +261,15 @@ impl ConsumerService {
             }
 
             let mut all_tpl = TopicPartitionList::new();
+            let mut assign_err = None;
             for (pid, start, _) in &resolved_offsets {
                 if let Err(e) = all_tpl.add_partition_offset(&topic, *pid, Offset::Offset(*start)) {
-                    last_error = Some(format!("add_partition_offset 失败: {e}"));
+                    assign_err = Some(e.to_string());
                     break;
                 }
             }
-            if last_error.is_some() {
-                last_error = None;
+            if let Some(e) = assign_err {
+                last_error = Some(format!("设置起始 Offset 失败: {e}"));
                 continue;
             }
             if let Err(e) = consumer.assign(&all_tpl) {
@@ -432,9 +291,6 @@ impl ConsumerService {
                     Some(Ok(msg)) => {
                         empty_polls = 0;
                         transport_errors = 0;
-                        if let Some(part) = opts.partition {
-                            if msg.partition() != part { continue; }
-                        }
                         let cm = to_consumed_message(&msg);
                         if let Some(high) = high_map.get(&msg.partition()) {
                             let end = resolved_offsets.iter().find(|r| r.0 == msg.partition()).map(|r| r.2).unwrap_or(*high);
@@ -442,10 +298,11 @@ impl ConsumerService {
                                 done_partitions.insert(msg.partition());
                             }
                         }
-                        if let (Some(ref m), Some(ref k)) = (&key_matcher, &cm.key) {
-                            if !m(k) { continue; }
-                        } else if key_matcher.is_some() && cm.key.is_none() {
-                            continue;
+                        if let Some(ref m) = key_matcher {
+                            match &cm.key {
+                                Some(k) if m(k) => {}
+                                _ => continue,
+                            }
                         }
                         if let Some(ref m) = val_matcher {
                             if !m(&cm.value) { continue; }
@@ -487,10 +344,9 @@ impl ConsumerService {
 
         collected.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
 
-        if collected.is_empty() && total_expected > 0 && last_error.is_some() {
-            if let Some(err) = &last_error {
-                let is_conn_err = err.contains("传输") || err.contains("Broker") || err.contains("Leader");
-                if is_conn_err {
+        if collected.is_empty() && total_expected > 0 {
+            if let Some(ref err) = last_error {
+                if err.contains("传输") || err.contains("Broker") || err.contains("Leader") {
                     let mut reason = format!(
                         "拉取消息失败：Kafka 水线显示 Topic '{}' 有 {} 条消息，但消费者无法读取数据。\n\n错误详情: {}\n\n原因：AdminClient 通过配置的地址可访问，但消费者需直连分区 Leader（advertised.listeners 不可达）。",
                         topic, total_expected, err
@@ -509,13 +365,11 @@ impl ConsumerService {
     pub fn clear_fetch_cache(&mut self) {
         self.fetch_consumers.clear();
     }
+}
 
-    pub async fn stop_all(&mut self) {
-        let mut sessions = self.sessions.write().await;
-        for (_, session) in sessions.drain() {
-            let _ = session.cancel_tx.try_send(());
-        }
-        self.fetch_consumers.clear();
+impl Default for ConsumerService {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

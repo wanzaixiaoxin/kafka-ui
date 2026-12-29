@@ -19,7 +19,7 @@ use gpui::{
 use kafka_core::kafka::cluster_service::ClusterOverview;
 use kafka_core::kafka::consumer_service::ConsumedMessage;
 use kafka_core::kafka::group_service::{ConsumerGroupDetail, ConsumerGroupInfo};
-use kafka_core::kafka::import_export_service::ImportExportProgress;
+use kafka_core::kafka::export_service::ExportProgress;
 use kafka_core::kafka::topic_service::{ConfigEntryInfo, PartitionOffset, TopicDetail, TopicInfo};
 use kafka_core::logging::LogEntry;
 use kafka_core::service::KafkaCore;
@@ -37,11 +37,9 @@ pub enum Page {
     Connections,
     Topics,
     TopicDetail(String),
-    Producer,
-    Consumer,
     Groups,
     GroupDetail(String),
-    ImportExport,
+    Export,
     Settings,
     Feedback,
     Logs,
@@ -53,10 +51,8 @@ impl Page {
             Self::Dashboard => "dashboard",
             Self::Connections => "connections",
             Self::Topics | Self::TopicDetail(_) => "topics",
-            Self::Producer => "producer",
-            Self::Consumer => "consumer",
             Self::Groups | Self::GroupDetail(_) => "groups",
-            Self::ImportExport => "import_export",
+            Self::Export => "export",
             Self::Settings => "settings",
             Self::Feedback => "feedback",
             Self::Logs => "logs",
@@ -88,9 +84,7 @@ pub struct KafkaApp {
     pub(crate) group_detail_tab: String,
     pub(crate) conn_read_only: bool,
     pub(crate) conn_sec_open: bool,
-    pub(crate) prod_adv_open: bool,
     pub(crate) td_adv_filter_open: bool,
-    pub(crate) cons_adv_open: bool,
     pub(crate) td_part_sel: String,
     pub(crate) modal: ModalState,
     pub(crate) about_open: bool,
@@ -149,45 +143,17 @@ pub struct KafkaApp {
     pub(crate) td_loading_msgs: bool,
     pub(crate) td_messages: Vec<ConsumedMessage>,
 
-    pub(crate) prod_topic: Entity<TextInput>,
-    pub(crate) prod_key: Entity<TextInput>,
-    pub(crate) prod_partition: Entity<TextInput>,
-    pub(crate) prod_headers: Entity<TextInput>,
-    pub(crate) prod_value: Entity<TextInput>,
-    pub(crate) prod_compression: String,
-    pub(crate) prod_batch: bool,
-    pub(crate) prod_b64: bool,
-    pub(crate) prod_sending: bool,
-    pub(crate) prod_results: Vec<String>,
 
-    pub(crate) cons_topic: Entity<TextInput>,
-    pub(crate) cons_partition: Entity<TextInput>,
-    pub(crate) cons_offset: Entity<TextInput>,
-    pub(crate) cons_start_mode: String,
-    pub(crate) cons_read_committed: bool,
-    pub(crate) cons_consumer_id: Option<String>,
-    pub(crate) cons_messages: Vec<ConsumedMessage>,
-    pub(crate) cons_total: u64,
-    pub(crate) pending_live: Vec<ConsumedMessage>,
 
     pub(crate) group_detail: Option<ConsumerGroupDetail>,
     pub(crate) gd_topic_filter: Entity<TextInput>,
 
     pub(crate) ex_topic: Entity<TextInput>,
-    pub(crate) ex_partition: Entity<TextInput>,
-    pub(crate) ex_start: Entity<TextInput>,
-    pub(crate) ex_end: Entity<TextInput>,
     pub(crate) ex_max: Entity<TextInput>,
     pub(crate) ex_path: Entity<TextInput>,
     pub(crate) ex_format: String,
-    pub(crate) ex_progress: Option<ImportExportProgress>,
+    pub(crate) ex_progress: Option<ExportProgress>,
     pub(crate) ex_running: bool,
-    pub(crate) im_topic: Entity<TextInput>,
-    pub(crate) im_path: Entity<TextInput>,
-    pub(crate) im_key_field: Entity<TextInput>,
-    pub(crate) im_format: String,
-    pub(crate) im_progress: Option<ImportExportProgress>,
-    pub(crate) im_running: bool,
 
     pub(crate) fb_kind: String,
     pub(crate) fb_title: Entity<TextInput>,
@@ -271,9 +237,7 @@ impl KafkaApp {
             group_detail_tab: "offsets".to_string(),
             conn_read_only: false,
             conn_sec_open: false,
-            prod_adv_open: false,
             td_adv_filter_open: false,
-            cons_adv_open: false,
             td_part_sel: "all".to_string(),
             modal: ModalState::None,
             about_open: false,
@@ -347,34 +311,12 @@ impl KafkaApp {
             td_loading_msgs: false,
             td_messages: Vec::new(),
 
-            prod_topic: make_input(window, cx, tr("目标 Topic"), None),
-            prod_key: make_input(window, cx, "可选消息 Key", None),
-            prod_partition: make_input(window, cx, "可选分区号（不填自动分区）", None),
-            prod_headers: make_input(window, cx, "可选消息头，每行 key=value", Some((2, 5))),
-            prod_value: cx.new(|cx| TextInput::new(window, cx).multi_line(8, 20).placeholder(tr("消息内容（支持 JSON 语法高亮）")).highlighter(json_highlights)),
-            prod_compression: "default".to_string(),
-            prod_batch: false,
-            prod_b64: false,
-            prod_sending: false,
-            prod_results: Vec::new(),
 
-            cons_topic: make_input(window, cx, tr("要消费的 Topic"), None),
-            cons_partition: make_input(window, cx, "可选分区号（默认全部分区）", None),
-            cons_offset: make_input(window, cx, "起始 Offset 数值", None),
-            cons_start_mode: "latest".to_string(),
-            cons_read_committed: false,
-            cons_consumer_id: None,
-            cons_messages: Vec::new(),
-            cons_total: 0,
-            pending_live: Vec::new(),
 
             group_detail: None,
             gd_topic_filter: make_input(window, cx, "Topic 过滤关键词（缩小 Lag 查询范围，可选）", None),
 
             ex_topic: make_input(window, cx, tr("导出 Topic"), None),
-            ex_partition: make_input(window, cx, "可选分区号", None),
-            ex_start: make_input(window, cx, "起始 Offset（默认从最早开始）", None),
-            ex_end: make_input(window, cx, "结束 Offset（不含）", None),
             ex_max: {
                 let e = make_input(window, cx, "最大导出条数", None);
                 e.update(cx, |t, cx| t.set_text("5000", cx));
@@ -384,12 +326,6 @@ impl KafkaApp {
             ex_format: "jsonl".to_string(),
             ex_progress: None,
             ex_running: false,
-            im_topic: make_input(window, cx, "导入目标 Topic", None),
-            im_path: make_input(window, cx, "JSONL / CSV 文件路径", None),
-            im_key_field: make_input(window, cx, "可选：CSV 哪一列作为 Key", None),
-            im_format: "jsonl".to_string(),
-            im_progress: None,
-            im_running: false,
 
             fb_kind: "bug".to_string(),
             fb_title: make_input(window, cx, ch("简要描述问题或建议", "Briefly describe the issue or idea"), None),
@@ -512,36 +448,7 @@ impl KafkaApp {
     fn on_core_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::ConnectionChanged(_) => {
-                self.pending_live.clear();
-                self.pending_live.shrink_to_fit();
                 self.reload_connections_and_topics(cx);
-            }
-            CoreEvent::LiveMessage { consumer_id, message } => {
-                if self.cons_consumer_id.as_deref() == Some(consumer_id.as_str()) {
-                    self.pending_live.push(message);
-                    if self.pending_live.len() > 50000 {
-                        let drain = self.pending_live.len() - 20000;
-                        self.pending_live.drain(..drain);
-                    }
-                }
-            }
-            CoreEvent::LiveError { consumer_id, error } => {
-                if self.cons_consumer_id.as_deref() == Some(consumer_id.as_str()) {
-                    self.notice = Some((true, format!("消费错误: {error}")));
-                }
-            }
-            CoreEvent::ImportProgress(p) => {
-                let done = p.status != "running";
-                if done && self.im_running {
-                    match p.status.as_str() {
-                        "completed" => self.toast(cx, format!("导入完成：成功 {} 条，失败 {} 条", p.success_count.unwrap_or(0), p.error_count.unwrap_or(0)), Severity::Success),
-                        "cancelled" => self.toast(cx, "导入已取消", Severity::Warning),
-                        _ => self.toast(cx, p.error.clone().unwrap_or_else(|| "导入失败".into()), Severity::Danger),
-                    }
-                }
-                self.im_running = p.status == "running";
-                self.im_progress = Some(p);
-                cx.notify();
             }
             CoreEvent::ExportProgress(p) => {
                 let done = p.status != "running";
@@ -570,16 +477,6 @@ impl KafkaApp {
     }
 
     fn flush_pending(&mut self, cx: &mut Context<Self>) {
-        if !self.pending_live.is_empty() {
-            let max_msgs = self.settings.max_messages.max(1) as usize;
-            let mut batch = std::mem::take(&mut self.pending_live);
-            self.cons_total += batch.len() as u64;
-            batch.reverse();
-            batch.extend(std::mem::take(&mut self.cons_messages));
-            batch.truncate(max_msgs);
-            self.cons_messages = batch;
-            cx.notify();
-        }
         if !self.pending_logs.is_empty() {
             self.logs.extend(std::mem::take(&mut self.pending_logs));
             if self.logs.len() > 5000 {
@@ -697,18 +594,6 @@ impl KafkaApp {
         cx.notify();
     }
 
-    pub(crate) fn go_produce(&mut self, topic: &str, cx: &mut Context<Self>) {
-        self.set_input(&self.prod_topic, topic, cx);
-        self.page = Page::Producer;
-        cx.notify();
-    }
-
-    pub(crate) fn go_consume(&mut self, topic: &str, cx: &mut Context<Self>) {
-        self.set_input(&self.cons_topic, topic, cx);
-        self.page = Page::Consumer;
-        cx.notify();
-    }
-
     pub(crate) fn open_message_detail(&mut self, msg: &ConsumedMessage, cx: &mut Context<Self>) {
         let content = if let Some(ref b64) = msg.value_base64 {
             format!("[二进制消息，Base64 编码如下]\n{b64}\n\n[UTF-8 近似预览]\n{}", msg.value)
@@ -749,20 +634,12 @@ impl KafkaApp {
                             view.page = Page::Topics;
                             view.load_topics(cx);
                         }
-                        "producer" => {
-                            view.page = Page::Producer;
-                            if view.topics.is_empty() { view.load_topics(cx); }
-                        }
-                        "consumer" => {
-                            view.page = Page::Consumer;
-                            if view.topics.is_empty() { view.load_topics(cx); }
-                        }
                         "groups" => {
                             view.page = Page::Groups;
                             view.load_groups(cx);
                         }
-                        "import_export" => {
-                            view.page = Page::ImportExport;
+                        "export" => {
+                            view.page = Page::Export;
                             if view.topics.is_empty() { view.load_topics(cx); }
                         }
                         "settings" => {
@@ -990,8 +867,6 @@ impl KafkaApp {
                     .gap_1()
                     .child(self.nav_button("dashboard", IconName::Activity, tr("集群概览"), cx))
                     .child(self.nav_button("topics", IconName::Layers, tr("Topic 管理"), cx))
-                    .child(self.nav_button("producer", IconName::Send, tr("消息生产"), cx))
-                    .child(self.nav_button("consumer", IconName::Play, tr("实时消费"), cx))
                     .child(self.nav_button("groups", IconName::Users, tr("消费者组"), cx)),
             )
             .child(div().flex_1())
@@ -1001,7 +876,7 @@ impl KafkaApp {
                     .flex_col()
                     .gap_1()
                     .child(div().px_2().py_1().text_size(px(11.0)).text_color(colors.fg_subtle).child(ch("连接与工具", "Connection & Tools")))
-                    .child(self.nav_button("import_export", IconName::Download, ch("消息导入导出", "Import & Export"), cx))
+                    .child(self.nav_button("export", IconName::Download, ch("消息导出", "Message Export"), cx))
                     .child(self.nav_button("connections", IconName::Database, tr("连接管理"), cx)),
             )
     }
@@ -1051,11 +926,9 @@ impl Render for KafkaApp {
             Page::Connections => pages::connections::render(self, cx),
             Page::Topics => pages::topics::render(self, cx),
             Page::TopicDetail(ref name) => pages::topic_detail::render(name, self, cx),
-            Page::Producer => pages::producer::render(self, cx),
-            Page::Consumer => pages::consumer::render(self, cx),
             Page::Groups => pages::groups::render(self, cx),
             Page::GroupDetail(ref gid) => pages::groups::render_detail(gid, self, cx),
-            Page::ImportExport => pages::import_export::render(self, cx),
+            Page::Export => pages::export::render(self, cx),
             Page::Settings => pages::settings::render(self, cx),
             Page::Feedback => pages::feedback::render(self, cx),
             Page::Logs => pages::logs::render(self, cx),

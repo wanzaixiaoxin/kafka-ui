@@ -84,12 +84,8 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
     let mut table = Table::new([tr("Topic 名称"), tr("分区数"), tr("副本因子"), tr("类型"), tr("操作")]);
     for (i, t) in filtered.into_iter().enumerate() {
         let name = t.topic.clone();
-        let name_produce = t.topic.clone();
-        let name_consume = t.topic.clone();
 
         let v_detail = view.clone();
-        let v_prod = view.clone();
-        let v_cons = view.clone();
 
         table = table.row([
             div().font_weight(gpui::FontWeight::MEDIUM).child(short_text(&name, 40)).into_any_element(),
@@ -101,12 +97,6 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 .gap_1()
                 .child(Button::new(format!("t-det-{i}"), tr("详情")).variant(ButtonVariant::Link).on_click(move |_, _, cx| {
                     v_detail.update(cx, |v, cx| v.open_topic_detail(&name, cx));
-                }))
-                .child(Button::new(format!("t-prod-{i}"), tr("生产")).variant(ButtonVariant::Link).on_click(move |_, _, cx| {
-                    v_prod.update(cx, |v, cx| v.go_produce(&name_produce, cx));
-                }))
-                .child(Button::new(format!("t-cons-{i}"), tr("消费")).variant(ButtonVariant::Link).on_click(move |_, _, cx| {
-                    v_cons.update(cx, |v, cx| v.go_consume(&name_consume, cx));
                 }))
                 .into_any_element(),
         ]);

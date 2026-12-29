@@ -73,7 +73,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .child(muted_hint(ch("添加连接后即可浏览 Topic、收发消息与查看消费进度。", "Add a connection to browse topics, produce/consume messages and inspect lag."), cx))
+                    .child(muted_hint(ch("添加连接后即可浏览 Topic 消息、查看分区与消费者组滞后情况。", "Add a connection to browse topic messages, partitions and consumer lag."), cx))
                     .child(
                         div()
                             .flex()
