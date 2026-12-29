@@ -12,6 +12,7 @@ use crate::kafka::connection_manager::{ConnectionManager, ConnectionTestResult};
 use crate::kafka::consumer_service::{ConsumerService, ConsumedMessage, FetchMessagesOptions};
 use crate::kafka::export_service::{self, ExportOptions, ExportProgress};
 use crate::kafka::group_service::{self, ConsumerGroupDetail, ConsumerGroupInfo};
+use crate::kafka::ops_service::{self, AclEntryInfo, ClusterAdminInfo};
 use crate::kafka::topic_service::{self, ConfigEntryInfo, PartitionOffset, TopicDetail, TopicInfo};
 use crate::logging::log_service::LogService;
 use crate::store::connection_store::{ConnectionRecord, ConnectionStore};
@@ -232,6 +233,27 @@ impl KafkaCore {
         let (conn, admin) = self.admin_for(conn_id).await?;
         let gid = group_id.to_string();
         tokio::task::spawn_blocking(move || group_service::describe_group(&admin, &conn, &gid, topic_filter.as_deref()))
+            .await
+            .map_err(|e| format!("Join error: {e}"))?
+    }
+
+    // ---- 集群只读运维查询（按 conn_id 隔离） ----
+
+    pub async fn cluster_admin_info(&self, conn_id: &str) -> Result<ClusterAdminInfo, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
+        tokio::task::spawn_blocking(move || ops_service::cluster_admin_info(&admin))
+            .await
+            .map_err(|e| format!("Join error: {e}"))?
+    }
+
+    pub async fn broker_configs(&self, conn_id: &str, broker_id: i32) -> Result<Vec<ConfigEntryInfo>, String> {
+        self.get_configs(conn_id, "broker", &broker_id.to_string()).await
+    }
+
+    pub async fn describe_acls(&self, conn_id: &str, resource_type: &str) -> Result<Vec<AclEntryInfo>, String> {
+        let (_, admin) = self.admin_for(conn_id).await?;
+        let rt = resource_type.to_string();
+        tokio::task::spawn_blocking(move || ops_service::describe_acls(&admin, &rt))
             .await
             .map_err(|e| format!("Join error: {e}"))?
     }

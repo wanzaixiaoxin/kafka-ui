@@ -45,9 +45,9 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 
 ## 导航与渐进披露约定
 
-- **一级菜单（侧边栏）**：上方核心 3 项（集群概览、Topic 管理、消费者组）；底部「连接与工具」次要组（消息导出、连接管理）。默认页为 `Page::Dashboard`。
+- **一级菜单（侧边栏）**：上方核心 3 项（集群概览、Topic 管理、消费者组）；底部「连接与工具」次要组（消息导出、集群运维 `Page::Ops`、连接管理）。默认页为 `Page::Dashboard`。
 - **「关于」下拉（右上角）**：自绘受控布尔状态 `about_open` + `gpui::deferred` 顶层浮层（比第三方 DropdownMenu 更可控，单击只开关菜单不误触子项）。菜单顺序：运行日志（带未读 Error 计数）→ 意见反馈 → 偏好设置 → 分隔线 → 开源许可声明 → 关于产品。
-- **二级 Tab**：Topic 详情用 `topic_detail_tab`（默认 `messages`：消息浏览 / `partitions`：分区与 Offset / `configs`：只读配置）；消费者组详情用 `group_detail_tab`（默认 `offsets`：Offset & Lag / `members`：组成员）。
+- **二级 Tab**：Topic 详情用 `topic_detail_tab`（默认 `messages`：消息浏览 / `partitions`：分区与 Offset / `configs`：只读配置）；消费者组详情用 `group_detail_tab`（默认 `offsets`：Offset & Lag / `members`：组成员）；集群运维用 `ops_tab`（默认 `brokers` / `acl` / `access`）。
 - **折叠面板**：Topic 消息浏览的高级筛选由 `td_adv_filter_open` 控制；连接表单的安全认证与高级选项分别由 `conn_sec_open` 与 `show_conn_advanced` 控制。
 - **返回来源**：从「关于」菜单进入 Logs/Feedback/Settings 前记录 `return_page`，「← 返回」调用 `go_back` 回到来源页。
 
@@ -60,13 +60,14 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 | `kafka/cluster_service.rs` | 集群概览（Broker、Leader 分布、欠复制/离线分区统计） |
 | `kafka/topic_service.rs` | Topic 列表/详情/水位/新建与 `describe_configs` 只读配置查询 |
 | `kafka/consumer_service.rs` | 基于 `fetch_messages` 的短时消息浏览拉取（过滤/时间戳/事务隔离/Base64 容错，缓存 fetch consumer） |
-| `kafka/group_service.rs` | 组列表/详情（`committed_offsets` 免 assign 查询 + 16 并发水位计算 Lag，只读） |
+| `kafka/group_service.rs` | 组列表/详情（优先走 `describe_group_admin` 获取 Coordinator 与成员分配、失败回退 `fetch_group_list`；`committed_offsets` 免 assign 查询 + 16 并发水位计算 Lag，只读） |
+| `kafka/ops_service.rs` | 只读运维查询：`DescribeCluster` / `DescribeAcls` / `DescribeConsumerGroups` 通过 `admin.inner().native_ptr()` 调 `rdkafka::bindings` C API（自建独立 `rd_kafka_queue_new` 队列用 `rd_kafka_queue_poll` 轮询，所有句柄用 RAII Guard 释放，Filter 与 AclBinding 同类型故用 `rd_kafka_AclBinding_destroy`），及纯函数 `evaluate_access` 权限判定 |
 | `kafka/export_service.rs` | JSONL/CSV 消息文件导出与取消标志（支持 Base64 字段） |
 | `logging/log_service.rs` | `tracing_subscriber` Layer 接入环形缓冲、事件广播与 `app.log` 文件 |
 
 ## 数据安全与凭据约束
 
-- **数据安全定位**：面向日常只读排障，对集群消息与消费位点保持只读；除显式「新建 Topic」外不产生集群写操作。`read_only: bool` 连接开关开启时由后端 `ensure_writable` 拦截新建 Topic。
+- **数据安全定位**：面向日常只读排障，对集群消息与消费位点保持只读；除显式「新建 Topic」外不产生集群写操作（运维页的 ACL/节点配置/权限诊断也全部只读，不增删 ACL、不改配置与位点）。`read_only: bool` 连接开关开启时由后端 `ensure_writable` 拦截新建 Topic。
 - **持久化路径**：`%APPDATA%\kafka-client\data.json`（首次启动自动从旧 `%APPDATA%\com.kafka-client.app\data.json` 复制迁移）。
 - SASL 密码仅在落盘时通过 DPAPI 加密（`ENC1:<base64>`），内存中为明文；反馈日志通过正则脱敏密码与 Token。
 

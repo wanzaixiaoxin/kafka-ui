@@ -5,6 +5,7 @@ pub mod groups;
 pub mod export;
 pub mod logs;
 pub mod modals;
+pub mod ops;
 pub mod settings;
 pub mod topic_detail;
 pub mod topics;

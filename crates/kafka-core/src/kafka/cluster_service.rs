@@ -16,6 +16,10 @@ pub struct ClusterOverview {
     pub under_replicated_partitions: usize,
     pub offline_partitions: usize,
     pub leader_distribution: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub controller_id: Option<i32>,
+    #[serde(default)]
+    pub cluster_id: Option<String>,
 }
 
 pub fn overview(admin: &AdminClient<DefaultClientContext>) -> Result<ClusterOverview, String> {
@@ -48,6 +52,10 @@ pub fn overview(admin: &AdminClient<DefaultClientContext>) -> Result<ClusterOver
         }
     }
 
+    let admin_info = super::ops_service::cluster_admin_info(admin).ok();
+    let controller_id = admin_info.as_ref().and_then(|i| i.controller_id);
+    let cluster_id = admin_info.as_ref().map(|i| i.cluster_id.clone()).filter(|s| !s.is_empty());
+
     Ok(ClusterOverview {
         brokers: metadata
             .brokers()
@@ -63,5 +71,7 @@ pub fn overview(admin: &AdminClient<DefaultClientContext>) -> Result<ClusterOver
         under_replicated_partitions: under_replicated,
         offline_partitions: offline,
         leader_distribution,
+        controller_id,
+        cluster_id,
     })
 }

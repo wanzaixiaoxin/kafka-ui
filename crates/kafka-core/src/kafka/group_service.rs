@@ -25,6 +25,10 @@ pub struct GroupMember {
     #[serde(rename = "memberId")]
     pub member_id: String,
     pub host: String,
+    #[serde(default, rename = "groupInstanceId")]
+    pub group_instance_id: Option<String>,
+    #[serde(default)]
+    pub assignments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +39,12 @@ pub struct ConsumerGroupDetail {
     pub protocol: String,
     pub members: Vec<GroupMember>,
     pub offsets: Vec<GroupOffsetDetail>,
+    #[serde(default)]
+    pub coordinator: String,
+    #[serde(default, rename = "groupType")]
+    pub group_type: String,
+    #[serde(default)]
+    pub assignor: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +89,37 @@ pub fn describe_group(
     group_id: &str,
     topic_filter: Option<&str>,
 ) -> Result<ConsumerGroupDetail, String> {
+    let offsets = fetch_group_offsets(admin, conn, group_id, topic_filter).unwrap_or_default();
+
+    if let Ok(meta) = super::ops_service::describe_group_admin(admin, group_id) {
+        let protocol = if !meta.assignor.is_empty() {
+            meta.assignor.clone()
+        } else {
+            meta.group_type.clone()
+        };
+        let members: Vec<GroupMember> = meta
+            .members
+            .into_iter()
+            .map(|m| GroupMember {
+                client_id: m.client_id,
+                member_id: m.member_id,
+                host: m.host,
+                group_instance_id: m.group_instance_id,
+                assignments: m.assignments,
+            })
+            .collect();
+        return Ok(ConsumerGroupDetail {
+            group_id: group_id.to_string(),
+            state: meta.state,
+            protocol,
+            members,
+            offsets,
+            coordinator: meta.coordinator,
+            group_type: meta.group_type,
+            assignor: meta.assignor,
+        });
+    }
+
     let group_list = admin
         .inner()
         .fetch_group_list(Some(group_id), TIMEOUT)
@@ -96,10 +137,10 @@ pub fn describe_group(
             client_id: m.client_id().to_string(),
             member_id: m.id().to_string(),
             host: m.client_host().to_string(),
+            group_instance_id: None,
+            assignments: Vec::new(),
         })
         .collect();
-
-    let offsets = fetch_group_offsets(admin, conn, group_id, topic_filter).unwrap_or_default();
 
     Ok(ConsumerGroupDetail {
         group_id: g.name().to_string(),
@@ -107,6 +148,9 @@ pub fn describe_group(
         protocol: g.protocol().to_string(),
         members,
         offsets,
+        coordinator: String::new(),
+        group_type: String::new(),
+        assignor: String::new(),
     })
 }
 

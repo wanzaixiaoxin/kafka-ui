@@ -1,6 +1,6 @@
 use ely_core::buttons::{Button, ButtonVariant};
-use ely_core::data_display::Badge;
-use ely_core::forms::{Choice, Input, Select};
+use ely_core::data_display::{Badge, Tone};
+use ely_core::forms::{Choice, Input, Select, Switch};
 use ely_core::primitives::IconName;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
@@ -13,6 +13,7 @@ use super::{page_scroll, page_title};
 
 pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
     let view = cx.entity();
+    let v_hide = view.clone();
     let q = app.group_search_text.to_lowercase();
 
     let mut root = div().flex().flex_col().gap_3();
@@ -30,6 +31,17 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(280.0)).child(Input::new(&app.group_search)))
+                    .child(
+                        Switch::new("grp-hide-empty", app.groups_hide_empty)
+                            .label(ch("隐藏空组", "Hide empty groups"))
+                            .on_change(move |on, _, cx| {
+                                v_hide.update(cx, |v, cx| {
+                                    v.groups_hide_empty = on;
+                                    v.tv_reset_page("groups");
+                                    cx.notify();
+                                });
+                            }),
+                    )
                     .child(Button::new("grp-refresh", ch("刷新", "Refresh")).icon(IconName::RefreshCw).on_click({
                         let v = view.clone();
                         move |_, _, cx| v.update(cx, |v, cx| { v.tv_reset_page("groups"); v.load_groups(cx); })
@@ -42,7 +54,13 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         return page_scroll("grp-scroll", root).into_any_element();
     }
 
-    let mut filtered: Vec<_> = app.groups.iter().filter(|g| q.is_empty() || g.group_id.to_lowercase().contains(&q)).cloned().collect();
+    let mut filtered: Vec<_> = app
+        .groups
+        .iter()
+        .filter(|g| !(app.groups_hide_empty && (g.members == 0 || g.state.eq_ignore_ascii_case("empty"))))
+        .filter(|g| q.is_empty() || g.group_id.to_lowercase().contains(&q))
+        .cloned()
+        .collect();
     let (sb, sd) = app.tv_sort("groups", "group_id", false);
     filtered.sort_by(|a, b| {
         let ord = match sb.as_str() {
@@ -90,6 +108,27 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
 
 fn tr_lbl_state() -> &'static str {
     ch("状态", "State")
+}
+
+fn format_assignments(assignments: &[String]) -> String {
+    if assignments.is_empty() {
+        return "-".to_string();
+    }
+    let mut by_topic: std::collections::BTreeMap<String, Vec<i32>> = std::collections::BTreeMap::new();
+    for a in assignments {
+        if let Some((t, p)) = a.rsplit_once(':') {
+            by_topic.entry(t.to_string()).or_default().push(p.parse::<i32>().unwrap_or(-1));
+        }
+    }
+    let parts: Vec<String> = by_topic
+        .into_iter()
+        .map(|(t, mut ps)| {
+            ps.sort();
+            let list: Vec<String> = ps.into_iter().map(|p| p.to_string()).collect();
+            format!("{}[{}]", t, list.join(","))
+        })
+        .collect();
+    parts.join(", ")
 }
 
 pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
@@ -159,14 +198,21 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
         return page_scroll("gd-scroll", root).into_any_element();
     };
 
-    let info_strip = div()
+    let mut info_strip = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap_3()
-        .child(Badge::new(detail.state.clone()).tone(group_state_tone(&detail.state)))
+        .child(Badge::new(detail.state.clone()).tone(group_state_tone(&detail.state)));
+    if !detail.group_type.is_empty() {
+        info_strip = info_strip.child(Badge::new(detail.group_type.clone()).tone(Tone::Info));
+    }
+    info_strip = info_strip
         .child(div().child(format!("{} {}", ch("协议:", "Protocol:"), if detail.protocol.is_empty() { "-" } else { &detail.protocol })))
         .child(div().child(format!("{} {}", ch("活跃成员:", "Active members:"), detail.members.len())));
+    if !detail.coordinator.is_empty() {
+        info_strip = info_strip.child(div().child(format!("Coordinator: {}", detail.coordinator)));
+    }
 
     root = root.child(info_strip);
 
@@ -178,6 +224,7 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 let ord = match sb.as_str() {
                     "member" => cmp_text(&a.member_id, &b.member_id, false),
                     "host" => cmp_text(&a.host, &b.host, false),
+                    "parts" => a.assignments.len().cmp(&b.assignments.len()),
                     _ => cmp_text(&a.client_id, &b.client_id, false),
                 };
                 if sd { ord.reverse() } else { ord }
@@ -185,16 +232,20 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
             let total = members.len();
             let page_items = app.page_slice("gd_members", members);
             let rows: Vec<Vec<AnyElement>> = page_items.into_iter().map(|m| vec![
-                div().child(short_text(&m.client_id, 50)).into_any_element(),
-                div().child(short_text(&m.member_id, 60)).into_any_element(),
-                div().child(m.host.clone()).into_any_element(),
+                div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(m.client_id.clone()).into_any_element(),
+                div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(m.member_id.clone()).into_any_element(),
+                div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(m.host.clone()).into_any_element(),
+                div().w_full().child(m.assignments.len().to_string()).into_any_element(),
+                div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(short_text(&format_assignments(&m.assignments), 240)).into_any_element(),
             ]).collect();
             let cols = vec![
                 Column::new("Client ID", "client", ColWidth::Flex),
-                Column::new("Member ID", "member", ColWidth::Fixed(360.0)),
-                Column::new("Host", "host", ColWidth::Fixed(200.0)),
+                Column::new("Member ID", "member", ColWidth::Fixed(210.0)),
+                Column::new("Host", "host", ColWidth::Fixed(170.0)),
+                Column::new(ch("分区数", "Parts"), "parts", ColWidth::Fixed(80.0)),
+                Column::new(ch("分配分区明细", "Assigned Partitions"), "", ColWidth::Flex),
             ];
-            root = root.child(section_card(ch("组成员列表", "Members"), render_paged_table(app, cx, "gd_members", cols, rows, total, &sb, sd, ch("暂无成员", "No members")), cx));
+            root = root.child(section_card(ch("组成员列表", "Members"), render_paged_table(app, cx, "gd_members", cols, rows, total, &sb, sd, ch("暂无成员（组当前无活跃消费者）", "No active members in this group")), cx));
         }
         _ => {
             let lag_filter_choices = vec![

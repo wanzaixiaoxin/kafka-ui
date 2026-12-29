@@ -116,6 +116,43 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     div().child(leaders.to_string()).into_any_element(),
                 ]);
             }
+            let v_ops = view.clone();
+            let ops_btn = Button::new("dash-go-ops", ch("进入集群运维", "Open Cluster Ops"))
+                .icon(IconName::Server)
+                .on_click(move |_, _, cx| {
+                    v_ops.update(cx, |v, cx| {
+                        v.page = crate::app::Page::Ops;
+                        v.ops_tab = "brokers".to_string();
+                        v.load_ops_brokers(None, cx);
+                    });
+                });
+
+            let meta_line = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_4()
+                        .child(muted_hint(
+                            format!(
+                                "Controller: {}",
+                                o.controller_id.map(|id| format!("#{id}")).unwrap_or_else(|| "-".into())
+                            ),
+                            cx,
+                        ))
+                        .child(muted_hint(
+                            format!("Cluster ID: {}", o.cluster_id.as_deref().filter(|s| !s.is_empty()).unwrap_or("-")),
+                            cx,
+                        )),
+                )
+                .child(ops_btn);
+            root = root.child(section_card(ch("集群控制面信息", "Controller & Cluster Info"), meta_line, cx));
             root = root.child(section_card("Broker 列表", broker_table, cx));
         }
         None => {

@@ -13,7 +13,7 @@
   - 每个页签独立保存绑定连接、当前工作页面、Topic 列表、查看中的 Topic 详情与查询结果、消费者组详情与搜索/导出条件，来回切页签即切即看、互不串数据。
   - 支持同一集群开多个页签对比不同 Topic（同名集群页签自动编号）；后台导出任务切换页签后继续运行，进度与取消只作用于所属页签。
   - 打开/切换入口：顶部右侧「打开/切换集群页签」下拉（已有该集群页签则直接切回，无则新建页签）；连接管理每行的「在此页打开」（替换当前页签集群）或「新页签打开」（新建独立页签）；页签上的 `×` 关闭页签。
-- **集群概览（默认首页）**：Broker 节点与 Leader 分区分布、业务 Topic 数、分区总数、欠复制与离线分区指标。
+- **集群概览（默认首页）**：Broker 节点与 Leader 分区分布、业务 Topic 数、分区总数、欠复制与离线分区指标，附 Controller 节点与 Cluster ID 信息及集群运维入口。
 - **Topic 管理**：
   - 列表搜索、内部 Topic 显隐；支持新建 Topic（指定分区数与副本因子）辅助开发测试准备。
   - Topic 详情按二级 Tab 组织：「消息浏览」（默认）、「分区与 Offset」、「Topic 配置」（只读过滤查看）。
@@ -21,7 +21,11 @@
   - 消息列表支持本地即时搜索（对已拉取的消息按 Key、Value、Headers、Offset 等秒级过滤，无需重新请求 Kafka）；详情支持格式化 JSON 高亮与一键复制；查询结果可一键导出本次拉取的消息。
 - **统一数据表格体验**：Topic 列表、消息列表、分区表、配置表、消费者组列表、Lag 表与组成员表统一支持分页（20/50/100/200 条每页、首页/上下页/末页切换）、点击表头升降序排序（Offset、分区、Lag 等按数值大小比较）、行悬停高亮与超长省略展示；每个集群页签独立记忆页码、每页条数与排序状态。
 - **消息导出**：按最大条数将 Topic 消息导出为 JSONL 或 CSV 文件，带进度条与中途取消支持；非 UTF-8 二进制字段以 Base64 字段保真保留。
-- **消费者组观测**：组列表搜索、排序与分页；组详情二级 Tab（「Offset & Lag」展示消费进度、总积压 Lag 合计与分级着色滞后量，支持按 Topic 远端过滤重查、本地 Lag 阈值筛选与 Lag 数值排序；「组成员」查看成员信息）。
+- **消费者组观测**：组列表搜索、排序与分页及「隐藏空组」开关；组详情顶部展示状态、组类型（Classic/Consumer）、分配协议、活跃成员数与 Coordinator 节点；二级 Tab（「Offset & Lag」展示消费进度、总积压 Lag 合计与分级着色滞后量，支持按 Topic 远端过滤重查、本地 Lag 阈值筛选与 Lag 数值排序；「组成员」查看成员分配分区数与按 Topic 聚合的分区明细）。
+- **集群运维（只读，收纳于底部「连接与工具」组）**：内部二级 Tab 组织，全部为只读查询与本地规则分析：
+  - **节点与 Broker 配置**：展示 Cluster ID、Controller 端点、当前凭证集群授权操作列表，节点机架（Rack）、副本分区数与 Leader 数分布；支持下拉切换 Broker 查看配置（`log.dirs` 日志目录提示、「仅看非默认」开关、配置项/值关键字过滤、来源中文标签、敏感配置脱敏提示与排序分页）。
+  - **ACL 权限查询**：按资源类型（全部 / Topic / Group / Cluster / Transactional ID）拉取 ACL 绑定列表；支持本地即时关键字筛选（资源名/Principal/Host/操作，不重复请求集群）与 ALLOW/DENY 过滤，统计 ALLOW/DENY 条数；结果表支持分页与排序。
+  - **有效权限诊断**：输入 Principal（可省略 `User:` 前缀）、目标资源名与操作类型，基于 Kafka Authorizer 规则（DENY 优先于 ALLOW、LITERAL 精确与 PREFIXED 前缀匹配、通配 Principal 如 `User:*`、ALL 操作包含）在本地实时计算「允许 ALLOW / 拒绝 DENY / 无匹配规则默认拒绝」并列出全部命中规则明细，随输入即时刷新。
 - **多语言与外观**：简体中文 / English 切换（设置中切换后即时生效并持久化），浅色 / 深色主题即时切换。
 - **运行日志**：独立日志页（从「关于」菜单进入），支持级别过滤、关键词搜索、复制与导出，`app.log` 文件持久化与 `panic.log` 崩溃记录。
 - **意见反馈**：内置反馈页可提交 GitHub Issues，支持自动脱敏日志并附带在正文中或在浏览器中预填打开（通过「关于」菜单进入）。
@@ -62,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 Cargo.toml                  # Cargo workspace 与根二进制（GPUI 应用），含 GPUI 补丁锁版本
 build.rs                    # 嵌入 Windows 应用图标
 crates/kafka-core/          # 纯 Rust Kafka 核心库（可独立编译复用）
-  src/kafka/                # 连接池、集群概览、Topic/配置、消息拉取与过滤、消费组 Lag、消息导出
+  src/kafka/                # 连接池、集群概览、Topic/配置、消息拉取与过滤、消费组 Lag、只读运维查询（ACL/节点配置）、消息导出
   src/security/             # Windows DPAPI 加解密
   src/store/                # JSON 持久化连接配置与偏好设置
   src/logging/              # tracing Layer 日志服务（环形缓冲、文件持久化与事件广播）
@@ -72,7 +76,7 @@ src/                        # GPUI 原生界面层
   app.rs                    # KafkaApp 主状态、异步任务桥接、事件泵与整体布局
   ui_helpers.rs             # 通用格式化与卡片组件辅助
   datatable.rs              # 统一数据表格：分页、表头排序、数值比较与列宽布局
-  pages/                    # 各页面（概览/连接/Topic/消息导出/消费者组/日志/设置/反馈/弹窗）
+  pages/                    # 各页面（概览/连接/Topic/消息导出/消费者组/集群运维/日志/设置/反馈/弹窗）
 scripts/build-windows.ps1   # Release 构建并打包 exe、运行库 DLL 与许可文件到 release-dist
 third_party_licenses/       # 第三方开源许可证原文
 assets/icon.ico             # 应用图标

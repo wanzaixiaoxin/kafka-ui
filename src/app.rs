@@ -21,6 +21,7 @@ use gpui::{StatefulInteractiveElement,
 use kafka_core::kafka::cluster_service::ClusterOverview;
 use kafka_core::kafka::consumer_service::ConsumedMessage;
 use kafka_core::kafka::group_service::{ConsumerGroupDetail, ConsumerGroupInfo};
+use kafka_core::kafka::ops_service::{AclEntryInfo, ClusterAdminInfo};
 use kafka_core::kafka::export_service::ExportProgress;
 use kafka_core::kafka::topic_service::{ConfigEntryInfo, PartitionOffset, TopicDetail, TopicInfo};
 use kafka_core::logging::LogEntry;
@@ -42,6 +43,7 @@ pub enum Page {
     Groups,
     GroupDetail(String),
     Export,
+    Ops,
     Settings,
     Feedback,
     Logs,
@@ -55,6 +57,7 @@ impl Page {
             Self::Topics | Self::TopicDetail(_) => "topics",
             Self::Groups | Self::GroupDetail(_) => "groups",
             Self::Export => "export",
+            Self::Ops => "ops",
             Self::Settings => "settings",
             Self::Feedback => "feedback",
             Self::Logs => "logs",
@@ -98,10 +101,26 @@ pub struct ClusterTab {
     pub ex_running: bool,
     pub gd_lag_filter: String,
     pub msg_local_text: String,
+    pub groups_hide_empty: bool,
+    pub ops_tab: String,
+    pub ops_cluster_info: Option<ClusterAdminInfo>,
+    pub ops_broker_sel: String,
+    pub ops_broker_configs: Vec<ConfigEntryInfo>,
+    pub ops_broker_search_text: String,
+    pub ops_only_nondefault: bool,
+    pub ops_acl_type: String,
+    pub ops_acls: Vec<AclEntryInfo>,
+    pub ops_acl_loaded: bool,
+    pub ops_acl_search_text: String,
+    pub ops_acl_perm: String,
+    pub ops_acc_rt: String,
+    pub ops_acc_name_text: String,
+    pub ops_acc_principal_text: String,
+    pub ops_acc_op: String,
 }
 
 fn is_workspace_page(p: &Page) -> bool {
-    matches!(p, Page::Dashboard | Page::Topics | Page::TopicDetail(_) | Page::Groups | Page::GroupDetail(_) | Page::Export)
+    matches!(p, Page::Dashboard | Page::Topics | Page::TopicDetail(_) | Page::Groups | Page::GroupDetail(_) | Page::Export | Page::Ops)
 }
 
 impl ClusterTab {
@@ -129,6 +148,22 @@ impl ClusterTab {
             ex_running: false,
             gd_lag_filter: "all".to_string(),
             msg_local_text: String::new(),
+            groups_hide_empty: false,
+            ops_tab: "brokers".to_string(),
+            ops_cluster_info: None,
+            ops_broker_sel: String::new(),
+            ops_broker_configs: Vec::new(),
+            ops_broker_search_text: String::new(),
+            ops_only_nondefault: false,
+            ops_acl_type: "any".to_string(),
+            ops_acls: Vec::new(),
+            ops_acl_loaded: false,
+            ops_acl_search_text: String::new(),
+            ops_acl_perm: "all".to_string(),
+            ops_acc_rt: "Topic".to_string(),
+            ops_acc_name_text: String::new(),
+            ops_acc_principal_text: String::new(),
+            ops_acc_op: "READ".to_string(),
         }
     }
 }
@@ -218,6 +253,29 @@ pub struct KafkaApp {
 
     pub(crate) group_detail: Option<ConsumerGroupDetail>,
     pub(crate) gd_topic_filter: Entity<TextInput>,
+    pub(crate) groups_hide_empty: bool,
+
+    pub(crate) ops_tab: String,
+    pub(crate) ops_cluster_info: Option<ClusterAdminInfo>,
+    pub(crate) ops_broker_sel: String,
+    pub(crate) ops_broker_configs: Vec<ConfigEntryInfo>,
+    pub(crate) ops_broker_loading: bool,
+    pub(crate) ops_broker_search: Entity<TextInput>,
+    pub(crate) ops_broker_search_text: String,
+    pub(crate) ops_only_nondefault: bool,
+    pub(crate) ops_acl_type: String,
+    pub(crate) ops_acls: Vec<AclEntryInfo>,
+    pub(crate) ops_acl_loaded: bool,
+    pub(crate) ops_acl_loading: bool,
+    pub(crate) ops_acl_search: Entity<TextInput>,
+    pub(crate) ops_acl_search_text: String,
+    pub(crate) ops_acl_perm: String,
+    pub(crate) ops_acc_rt: String,
+    pub(crate) ops_acc_name: Entity<TextInput>,
+    pub(crate) ops_acc_name_text: String,
+    pub(crate) ops_acc_principal: Entity<TextInput>,
+    pub(crate) ops_acc_principal_text: String,
+    pub(crate) ops_acc_op: String,
 
     pub(crate) ex_topic: Entity<TextInput>,
     pub(crate) ex_max: Entity<TextInput>,
@@ -296,6 +354,29 @@ impl KafkaApp {
         subscriptions.push(cx.subscribe(&msg_local_search, |this, input, _evt: &InputEvent, cx| {
             this.msg_local_search_text = input.read(cx).text().to_string();
             this.tv_reset_page("td_msgs");
+            cx.notify();
+        }));
+
+        let ops_broker_search = make_input(window, cx, ch("搜索 Broker 配置项或值…", "Search broker config key or value..."), None);
+        subscriptions.push(cx.subscribe(&ops_broker_search, |this, input, _evt: &InputEvent, cx| {
+            this.ops_broker_search_text = input.read(cx).text().to_string();
+            this.tv_reset_page("ops_broker_cfgs");
+            cx.notify();
+        }));
+        let ops_acl_search = make_input(window, cx, ch("本地筛选资源名 / Principal / Host / 操作…", "Filter loaded resource / principal / host / operation..."), None);
+        subscriptions.push(cx.subscribe(&ops_acl_search, |this, input, _evt: &InputEvent, cx| {
+            this.ops_acl_search_text = input.read(cx).text().to_string();
+            this.tv_reset_page("ops_acls");
+            cx.notify();
+        }));
+        let ops_acc_name = make_input(window, cx, ch("目标资源名，如 orders-topic", "Target resource name, e.g. orders-topic"), None);
+        subscriptions.push(cx.subscribe(&ops_acc_name, |this, input, _evt: &InputEvent, cx| {
+            this.ops_acc_name_text = input.read(cx).text().to_string();
+            cx.notify();
+        }));
+        let ops_acc_principal = make_input(window, cx, ch("Principal，如 User:app-prod（可省 User:）", "Principal, e.g. User:app-prod (User: optional)"), None);
+        subscriptions.push(cx.subscribe(&ops_acc_principal, |this, input, _evt: &InputEvent, cx| {
+            this.ops_acc_principal_text = input.read(cx).text().to_string();
             cx.notify();
         }));
 
@@ -404,6 +485,29 @@ impl KafkaApp {
 
             group_detail: None,
             gd_topic_filter: make_input(window, cx, "Topic 过滤关键词（缩小 Lag 查询范围，可选）", None),
+            groups_hide_empty: false,
+
+            ops_tab: "brokers".to_string(),
+            ops_cluster_info: None,
+            ops_broker_sel: String::new(),
+            ops_broker_configs: Vec::new(),
+            ops_broker_loading: false,
+            ops_broker_search,
+            ops_broker_search_text: String::new(),
+            ops_only_nondefault: false,
+            ops_acl_type: "any".to_string(),
+            ops_acls: Vec::new(),
+            ops_acl_loaded: false,
+            ops_acl_loading: false,
+            ops_acl_search,
+            ops_acl_search_text: String::new(),
+            ops_acl_perm: "all".to_string(),
+            ops_acc_rt: "Topic".to_string(),
+            ops_acc_name,
+            ops_acc_name_text: String::new(),
+            ops_acc_principal,
+            ops_acc_principal_text: String::new(),
+            ops_acc_op: "READ".to_string(),
 
             ex_topic: make_input(window, cx, tr("导出 Topic"), None),
             ex_max: {
@@ -790,6 +894,22 @@ impl KafkaApp {
         tab.ex_running = self.ex_running;
         tab.gd_lag_filter = self.gd_lag_filter.clone();
         tab.msg_local_text = self.msg_local_search.read(cx).text().to_string();
+        tab.groups_hide_empty = self.groups_hide_empty;
+        tab.ops_tab = self.ops_tab.clone();
+        tab.ops_cluster_info = self.ops_cluster_info.clone();
+        tab.ops_broker_sel = self.ops_broker_sel.clone();
+        tab.ops_broker_configs = self.ops_broker_configs.clone();
+        tab.ops_broker_search_text = self.ops_broker_search.read(cx).text().to_string();
+        tab.ops_only_nondefault = self.ops_only_nondefault;
+        tab.ops_acl_type = self.ops_acl_type.clone();
+        tab.ops_acls = self.ops_acls.clone();
+        tab.ops_acl_loaded = self.ops_acl_loaded;
+        tab.ops_acl_search_text = self.ops_acl_search.read(cx).text().to_string();
+        tab.ops_acl_perm = self.ops_acl_perm.clone();
+        tab.ops_acc_rt = self.ops_acc_rt.clone();
+        tab.ops_acc_name_text = self.ops_acc_name.read(cx).text().to_string();
+        tab.ops_acc_principal_text = self.ops_acc_principal.read(cx).text().to_string();
+        tab.ops_acc_op = self.ops_acc_op.clone();
     }
 
     fn restore_active_tab_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -817,6 +937,24 @@ impl KafkaApp {
         self.ex_running = t.ex_running;
         self.gd_lag_filter = t.gd_lag_filter.clone();
         self.msg_local_search_text = t.msg_local_text.clone();
+        self.groups_hide_empty = t.groups_hide_empty;
+        self.ops_tab = t.ops_tab;
+        self.ops_cluster_info = t.ops_cluster_info;
+        self.ops_broker_sel = t.ops_broker_sel;
+        self.ops_broker_configs = t.ops_broker_configs;
+        self.ops_broker_loading = false;
+        self.ops_broker_search_text = t.ops_broker_search_text.clone();
+        self.ops_only_nondefault = t.ops_only_nondefault;
+        self.ops_acl_type = t.ops_acl_type;
+        self.ops_acls = t.ops_acls;
+        self.ops_acl_loaded = t.ops_acl_loaded;
+        self.ops_acl_loading = false;
+        self.ops_acl_search_text = t.ops_acl_search_text.clone();
+        self.ops_acl_perm = t.ops_acl_perm;
+        self.ops_acc_rt = t.ops_acc_rt;
+        self.ops_acc_name_text = t.ops_acc_name_text.clone();
+        self.ops_acc_principal_text = t.ops_acc_principal_text.clone();
+        self.ops_acc_op = t.ops_acc_op;
         self.td_loading_msgs = false;
         self.window_token = t.token;
         self.return_page = None;
@@ -827,6 +965,10 @@ impl KafkaApp {
         self.set_input(&self.group_search, &t.group_search_text, cx);
         self.set_input(&self.ex_topic, &t.ex_topic_text, cx);
         self.set_input(&self.msg_local_search, &t.msg_local_text, cx);
+        self.set_input(&self.ops_broker_search, &t.ops_broker_search_text, cx);
+        self.set_input(&self.ops_acl_search, &t.ops_acl_search_text, cx);
+        self.set_input(&self.ops_acc_name, &t.ops_acc_name_text, cx);
+        self.set_input(&self.ops_acc_principal, &t.ops_acc_principal_text, cx);
     }
 
     pub(crate) fn switch_cluster_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -901,6 +1043,10 @@ impl KafkaApp {
             self.topic_detail = None;
             self.group_detail = None;
             self.td_messages.clear();
+            self.ops_cluster_info = None;
+            self.ops_broker_configs.clear();
+            self.ops_acls.clear();
+            self.ops_acl_loaded = false;
             self.modal = ModalState::None;
             cx.notify();
             return;
@@ -1032,6 +1178,12 @@ impl KafkaApp {
                         "export" => {
                             view.page = Page::Export;
                             if view.topics.is_empty() { view.load_topics(cx); }
+                        }
+                        "ops" => {
+                            view.page = Page::Ops;
+                            if view.ops_cluster_info.is_none() {
+                                view.load_ops_brokers(None, cx);
+                            }
                         }
                         "settings" => {
                             view.page = Page::Settings;
@@ -1253,6 +1405,7 @@ impl KafkaApp {
                     .gap_1()
                     .child(div().px_2().py_1().text_size(px(11.0)).text_color(colors.fg_subtle).child(ch("连接与工具", "Connection & Tools")))
                     .child(self.nav_button("export", IconName::Download, ch("消息导出", "Message Export"), cx))
+                    .child(self.nav_button("ops", IconName::Server, ch("集群运维", "Cluster Ops"), cx))
                     .child(self.nav_button("connections", IconName::Database, tr("连接管理"), cx)),
             )
     }
@@ -1313,6 +1466,7 @@ impl Render for KafkaApp {
             Page::Groups => pages::groups::render(self, cx),
             Page::GroupDetail(ref gid) => pages::groups::render_detail(gid, self, cx),
             Page::Export => pages::export::render(self, cx),
+            Page::Ops => pages::ops::render(self, cx),
             Page::Settings => pages::settings::render(self, cx),
             Page::Feedback => pages::feedback::render(self, cx),
             Page::Logs => pages::logs::render(self, cx),
