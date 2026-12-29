@@ -1,0 +1,293 @@
+use crate::i18n::{ch, tr};
+use ely_core::buttons::{Button, ButtonVariant};
+use ely_core::data_display::{Badge, Tone};
+use ely_core::forms::Input;
+use ely_core::primitives::{IconName, Severity};
+use ely_core::tables::Table;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+
+use crate::app::{KafkaApp, ModalState};
+use crate::ui_helpers::{labeled_field, muted_hint, section_card, short_text};
+use super::{page_scroll, page_title};
+
+pub fn open_new_form(app: &mut KafkaApp, cx: &mut Context<KafkaApp>) {
+    app.editing_conn_id.clear();
+    app.set_input(&app.conn_name, "", cx);
+    app.set_input(&app.conn_brokers, "", cx);
+    app.set_input(&app.conn_client_id, "kafka-client", cx);
+    app.set_input(&app.conn_sasl_user, "", cx);
+    app.set_input(&app.conn_sasl_pass, "", cx);
+    app.set_input(&app.conn_ssl_ca, "", cx);
+    app.set_input(&app.conn_description, "", cx);
+    app.set_input(&app.conn_props, "", cx);
+    app.conn_ssl = false;
+    app.conn_sasl_mech = String::new();
+    app.conn_verify_cert = true;
+    app.show_conn_advanced = false;
+    app.modal = ModalState::ConnectionForm;
+    cx.notify();
+}
+
+pub fn open_edit_form(app: &mut KafkaApp, conn: &kafka_core::store::connection_store::ConnectionRecord, cx: &mut Context<KafkaApp>) {
+    app.editing_conn_id = conn.id.clone();
+    app.set_input(&app.conn_name, &conn.name, cx);
+    app.set_input(&app.conn_brokers, &conn.brokers.join("\n"), cx);
+    app.set_input(&app.conn_client_id, &conn.client_id, cx);
+    let sasl = conn.sasl.as_ref();
+    app.set_input(&app.conn_sasl_user, sasl.map(|s| s.username.as_str()).unwrap_or(""), cx);
+    app.set_input(&app.conn_sasl_pass, sasl.map(|s| s.password.as_str()).unwrap_or(""), cx);
+    app.set_input(&app.conn_ssl_ca, conn.ssl_ca_location.as_deref().unwrap_or(""), cx);
+    app.set_input(&app.conn_description, conn.description.as_deref().unwrap_or(""), cx);
+    let props_text = conn.properties.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+    app.set_input(&app.conn_props, &props_text, cx);
+    app.conn_ssl = conn.ssl;
+    app.conn_sasl_mech = sasl.map(|s| s.mechanism.clone()).unwrap_or_default();
+    app.conn_verify_cert = conn.verify_certificate.unwrap_or(true);
+    app.show_conn_advanced = !conn.properties.is_empty();
+    app.modal = ModalState::ConnectionForm;
+    cx.notify();
+}
+
+pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
+    let view = cx.entity();
+    let mut header_actions = div().flex().items_center().gap_2();
+    {
+        let v = view.clone();
+        header_actions = header_actions.child(
+            Button::new("conn-new", tr("新建连接"))
+                .icon(IconName::Plus)
+                .primary()
+                .on_click(move |_, _, cx| {
+                    v.update(cx, |v, cx| open_new_form(v, cx));
+                }),
+        );
+    }
+
+    let mut root = div().flex().flex_col().gap_3();
+    root = root.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(page_title(tr("连接管理")).child(muted_hint(ch("管理多套 Kafka 集群连接与安全认证配置", "Manage Kafka cluster connections and security"), cx)))
+            .child(header_actions),
+    );
+
+    if app.connections.is_empty() {
+        root = root.child(
+            section_card(
+                tr("暂无连接配置"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
+                    .child("点击右上角「新建连接」添加你的第一个 Kafka 集群。")
+                    .child(Button::new("conn-empty-new", tr("立即新建")).primary().on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| open_new_form(v, cx));
+                    })),
+                cx,
+            ),
+        );
+        return page_scroll("conn-scroll", root).into_any_element();
+    }
+
+    let mut table = Table::new([tr("名称"), "Brokers", tr("Client ID"), tr("安全协议"), tr("状态"), tr("操作")]);
+    for (idx, c) in app.connections.iter().enumerate() {
+        let is_active = app.active_conn_id.as_deref() == Some(c.id.as_str());
+        let mut sec_tags = div().flex().flex_wrap().gap_1();
+        if c.ssl {
+            sec_tags = sec_tags.child(Badge::new("SSL").tone(Tone::Success));
+        }
+        if let Some(ref sasl) = c.sasl {
+            sec_tags = sec_tags.child(Badge::new(format!("SASL: {}", sasl.mechanism)).tone(Tone::Info));
+        }
+        if !c.ssl && c.sasl.is_none() {
+            sec_tags = sec_tags.child(Badge::new("PLAINTEXT").tone(Tone::Neutral));
+        }
+
+        let id_use = c.id.clone();
+        let id_test = c.id.clone();
+        let conn_edit = c.clone();
+        let id_del = c.id.clone();
+        let cid_str = c.id.clone();
+
+        let v_use = view.clone();
+        let v_test = view.clone();
+        let v_edit = view.clone();
+        let v_del = view.clone();
+
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new(format!("cu-{idx}"), if is_active { tr("当前") } else { tr("使用") })
+                    .variant(if is_active { ButtonVariant::Subtle } else { ButtonVariant::Primary })
+                    .disabled(is_active)
+                    .on_click(move |_, _, cx| {
+                        v_use.update(cx, |v, cx| {
+                            let core = v.core.clone();
+                            let id = id_use.clone();
+                            v.spawn_bg(cx, async move { core.use_connection(&id).await }, |view, res, cx| {
+                                match res {
+                                    Ok(()) => {
+                                        view.notice = Some((false, "已切换激活连接".into()));
+                                        view.reload_connections_and_topics(cx);
+                                    }
+                                    Err(e) => {
+                                        view.notice = Some((true, e.clone()));
+                                        view.toast(cx, e, Severity::Danger);
+                                    }
+                                }
+                            });
+                        });
+                    }),
+            )
+            .child(
+                Button::new(format!("ct-{idx}"), tr("测试"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(move |_, _, cx| {
+                        v_test.update(cx, |v, cx| {
+                            let core = v.core.clone();
+                            let target = v.connections.iter().find(|x| x.id == id_test).cloned();
+                            if let Some(conn_rec) = target {
+                                v.spawn_bg(cx, async move { core.test_connection(conn_rec).await }, |view, res, cx| {
+                                    let (title, severity, message) = match res {
+                                        Ok(r) if r.success => {
+                                            let brokers = r.brokers.unwrap_or_default().into_iter()
+                                                .map(|b| format!("Node {}: {}:{}", b.id, b.host, b.port))
+                                                .collect::<Vec<_>>()
+                                                .join("\n");
+                                            (tr("连接成功").to_string(), Severity::Success, format!("成功连接到 Kafka 集群！\nBroker 列表:\n{brokers}"))
+                                        }
+                                        Ok(r) => (tr("连接失败").to_string(), Severity::Danger, r.error.unwrap_or_else(|| "未知错误".into())),
+                                        Err(e) => (tr("连接失败").to_string(), Severity::Danger, e),
+                                    };
+                                    view.modal = ModalState::Alert { title, message, severity };
+                                    cx.notify();
+                                });
+                            } else {
+                                let _ = cid_str;
+                            }
+                        });
+                    }),
+            )
+            .child(
+                Button::new(format!("ce-{idx}"), tr("编辑"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(move |_, _, cx| {
+                        v_edit.update(cx, |v, cx| {
+                            if let Some(c) = v.connections.iter().find(|x| x.id == conn_edit.id).cloned() {
+                                open_edit_form(v, &c, cx);
+                            }
+                        });
+                    }),
+            )
+            .child(
+                Button::new(format!("cd-{idx}"), tr("删除"))
+                    .variant(ButtonVariant::Danger)
+                    .on_click(move |_, _, cx| {
+                        v_del.update(cx, |v, cx| {
+                            v.modal = ModalState::ConfirmDeleteConnection(id_del.clone());
+                            cx.notify();
+                        });
+                    }),
+            );
+
+        table = table.row([
+            div().font_weight(gpui::FontWeight::SEMIBOLD).child(c.name.clone()).into_any_element(),
+            div().child(short_text(&c.brokers.join(", "), 32)).into_any_element(),
+            div().child(c.client_id.clone()).into_any_element(),
+            sec_tags.into_any_element(),
+            div().child(if is_active { Badge::new(tr("已激活")).tone(Tone::Success) } else { Badge::new(tr("未激活")).tone(Tone::Neutral) }).into_any_element(),
+            actions.into_any_element(),
+        ]);
+    }
+
+    root = root.child(section_card(tr("已保存的连接"), crate::ui_helpers::table_scroll("tbl-pages-connections-rs-9583", table), cx));
+    page_scroll("conn-scroll", root).into_any_element()
+}
+
+pub fn conn_form_fields(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> gpui::Div {
+    use ely_core::forms::{Choice, Select, Switch};
+
+    let v_mech = cx.entity();
+    let v_ssl = cx.entity();
+    let v_verify = cx.entity();
+    let v_adv = cx.entity();
+
+    let sasl_choices = vec![
+        Choice::new("none", tr("无（不使用 SASL）")),
+        Choice::new("plain", "PLAIN"),
+        Choice::new("scram-sha-256", "SCRAM-SHA-256"),
+        Choice::new("scram-sha-512", "SCRAM-SHA-512"),
+    ];
+    let mech_selected = if app.conn_sasl_mech.is_empty() { "none".to_string() } else { app.conn_sasl_mech.clone() };
+    let sasl_select = Select::new("conn-sasl-mech", sasl_choices)
+        .selected(mech_selected)
+        .on_change(move |val, _, cx| {
+            let val_str = if val.as_ref() == "none" { String::new() } else { val.to_string() };
+            v_mech.update(cx, |v, cx| {
+                v.conn_sasl_mech = val_str;
+                cx.notify();
+            });
+        });
+
+    let mut fields = div().flex().flex_col().gap_3().w_full();
+    fields = fields
+        .child(labeled_field(tr("连接名称 *"), Input::new(&app.conn_name), cx))
+        .child(labeled_field(tr("Broker 地址 *（每行一个）"), Input::new(&app.conn_brokers), cx))
+        .child(labeled_field(tr("Client ID"), Input::new(&app.conn_client_id), cx))
+        .child(
+            div()
+                .flex()
+                .gap_4()
+                .items_center()
+                .child(Switch::new("conn-ssl-switch", app.conn_ssl).label(tr("启用 SSL/TLS 加密")).on_change(move |on, _, cx| {
+                    v_ssl.update(cx, |v, cx| {
+                        v.conn_ssl = on;
+                        cx.notify();
+                    });
+                }))
+                .child(Switch::new("conn-ssl-verify", app.conn_verify_cert).label(tr("校验服务端证书（自签证书可关闭）")).on_change(move |on, _, cx| {
+                    v_verify.update(cx, |v, cx| {
+                        v.conn_verify_cert = on;
+                        cx.notify();
+                    });
+                })),
+        )
+        .children(app.conn_ssl.then(|| labeled_field(tr("CA 证书路径（可选，留空使用系统信任库）"), Input::new(&app.conn_ssl_ca), cx)))
+        .child(labeled_field(tr("SASL 认证机制"), sasl_select, cx));
+
+    if !app.conn_sasl_mech.is_empty() {
+        fields = fields.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(div().flex_1().child(labeled_field(tr("SASL 用户名"), Input::new(&app.conn_sasl_user), cx)))
+                .child(div().flex_1().child(labeled_field(tr("SASL 密码（DPAPI 加密存储）"), Input::new(&app.conn_sasl_pass), cx))),
+        );
+    }
+
+    fields = fields
+        .child(labeled_field(tr("备注说明"), Input::new(&app.conn_description), cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(muted_hint(tr("高级 librdkafka 配置（可选）"), cx))
+                .child(Switch::new("conn-adv-toggle", app.show_conn_advanced).on_change(move |on, _, cx| {
+                    v_adv.update(cx, |v, cx| {
+                        v.show_conn_advanced = on;
+                        cx.notify();
+                    });
+                })),
+        )
+        .children(app.show_conn_advanced.then(|| labeled_field("每行一条 key=value，支持任意 librdkafka 参数（会覆盖默认配置）", Input::new(&app.conn_props), cx)));
+
+    fields
+}
+

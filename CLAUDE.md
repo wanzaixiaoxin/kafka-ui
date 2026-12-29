@@ -1,127 +1,84 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding assistants when working with code in this repository.
 
 ## 项目概述
 
-Kafka Client — 基于 Tauri + React + TypeScript 的轻量级 Kafka 桌面客户端。
+Kafka Client — 纯 Rust + GPUI 原生桌面 Kafka 客户端。
 
-- 前端：React + Ant Design + Vite (`frontend/src/`)
-- 后端：Rust + rdkafka (`src-tauri/src/`)
-- 类型契约：`frontend/src/types/kafka.ts`（前后端共享的 JSON 类型定义）
+- - UI 框架：`gpui = "=0.3.0"` + `ely-core`（Ely GPUI Components 核心组件包，git rev `7c9193aa...`）。
+- GPUI 依赖补丁：根 `Cargo.toml` 的 `[patch.crates-io]` 必须把 `gpui`、`gpui_platform_*`、`gpui_renderer_d3d11` 统一替换为 `ELY-Open-Source/ely-gpui-pre` 的同一 rev（`ade769f7...`）。升级 GPUI 或 `ely-core` 版本时这两处必须同步匹配，否则类型冲突或事件焦点 bug。
+- Kafka 核心：独立纯 Rust crate `crates/kafka-core`（`rdkafka 0.37` + `cmake-build` + `ssl` feature；librdkafka 静态链接，SCRAM 随 SSL/OpenSSL 开启，PLAIN 内置）。
 
 ## 常用命令
 
 ```bash
-npm run dev             # 开发（Vite + Tauri）
-npm run build           # 生产构建（NSIS 安装包 + 前端 dist 拷贝）
-npm run build:renderer  # 仅构建前端
-npm run preview         # 预览 Vite 构建产物
+cargo check                 # 检查整个应用
+cargo check -p kafka-core   # 只检查核心库（秒级）
+cargo run                   # 启动 GPUI 桌面窗口（需本机 OpenSSL DLL 在 target/debug 下）
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1  # Release 构建并打包到 release-dist/
 ```
 
-Rust 端：
-```bash
-cd src-tauri
-cargo check           # 快速检查编译
-cargo build --release # Release 构建
-cargo build           # Debug 构建
-cargo test            # 运行单元测试（含 DPAPI 加密测试）
-```
+工具链要求：Rust >= 1.100（edition 2024），Visual Studio MSVC C++ 工具链，CMake，MSVC 预编译 OpenSSL（`.cargo/config.toml` 默认指向 `.deps/openssl/Library`）。
 
-## 架构
-
-### 通信路径
+## 架构与分层
 
 ```
-React 前端                          Rust 后端
-  │                                   │
-  ├─ invoke('cmd', args) ──────────► #[tauri::command]
-  │                                   │
-  ├─ listen('event', cb) ◄────────── app_handle.emit('event', data)
-  │                                   │
-  └─ emit('log:renderer') ─────────► app_handle.listen()
+GPUI UI（src/，单线程主线程渲染）           kafka-core（crates/kafka-core/）
+  KafkaApp（Entity）                          KafkaCore（Arc<KafkaCore>）
+    ├─ spawn_bg(cx, core.xxx().await, cb) ──►  pub async fn xxx() -> Result<T, String>
+    │   tokio runtime 执行未来，oneshot 回传      ├─ tokio::sync::RwLock<...> 管理 store/连接池/消费者
+    └─ CoreEvent broadcast 事件订阅 ◄────────    ├─ 阻塞 rdkafka IO 一律放 tokio::task::spawn_blocking
+        实时消息 / 导入导出进度 / 日志 / 连接变更     └─ 事件通过 broadcast::Sender<CoreEvent> 发出
 ```
 
-### 核心模块（src-tauri/src/）
+### 关键约束
 
-| 模块 | 职责 |
+1. **绝不在 GPUI 主线程直接调用阻塞 rdkafka 方法**（如 `fetch_metadata`、`poll`、`committed`）。所有 Kafka 阻塞调用通过 `core` 的异步方法走 `spawn_blocking`。
+2. **绝不在 `Render::render` 中调用 `cx.new` 创建 `TextInput` 等实体**。所有输入框实体统一在 `KafkaApp::new` 里创建并作为字段持有；打开弹窗前用 `set_input` 更新内容。
+3. **闭包中更新界面状态**：按钮 `on_click` 只拿到 `&mut App`，先 `let v = view.clone()` 避免多个闭包移动同一个 `Entity`，在闭包内 `v.update(cx, |v, cx| { ... })` 获取 `&mut Context<KafkaApp>`。
+4. **长耗时 UI 事件批处理**：实时消费消息与 tracing 日志先 push 进 `pending_live` / `pending_logs`，由 150ms 定时器统一合批刷新（避免高吞吐 Topic 把帧率打爆）。
+5. **Select 组件约束**：`ely-core` 的 `Select::new` 在 `choices` 为空且未 `.disabled(true)` 时会 panic，务必保证非空选项或禁用。
+6. **AlertDialog / ConfirmDialog / Dialog 的关闭**：关闭统一走把 `self.modal = ModalState::None` 并在 `cx` 上 `notify()`，不要依赖多次移动 `Close` 值。
+
+### 核心模块（crates/kafka-core/src/）
+
+| 文件 | 职责 |
 |------|------|
-| `lib.rs` | Tauri Builder 入口，注册 plugins + commands + AppState |
-| `commands/*.rs` | IPC 命令（26 个端点），做参数校验后委托给 kafka 服务层 |
-| `kafka/connection_manager.rs` | 连接池：Admin/Producer 按 connId 缓存复用 |
-| `kafka/topic_service.rs` | Topic 列表/详情/Offset/创建 |
-| `kafka/producer_service.rs` | 消息发送 |
-| `kafka/consumer_service.rs` | 实时消费 + 消息浏览（fetch consumer 按连接缓存） |
-| `kafka/group_service.rs` | 消费者组列表/详情/Offset/Lag |
-| `kafka/import_export_service.rs` | 消息批量导出（JSONL/CSV）+ 导入 |
-| `store/connection_store.rs` | 连接配置 + 设置，JSON 文件持久化到 `%APPDATA%` |
-| `security/dpapi.rs` | SASL 密码 DPAPI 加密（仅 Windows） |
-| `logging/log_service.rs` | 环形缓冲日志 + Tauri 事件推送 |
-| `window/window_state.rs` | 窗口位置/大小持久化 |
+| `service.rs` | `KafkaCore` 门面：激活连接管理、Admin/Producer 池获取、全部异步业务方法 |
+| `kafka/connection_manager.rs` | `ClientConfig` 构建（SSL/SASL/证书/自定义 properties 覆盖）、Admin/Producer 缓存池 |
+| `kafka/cluster_service.rs` | 集群概览（Broker、Leader 分布、欠复制/离线分区统计） |
+| `kafka/topic_service.rs` | Topic CRUD（创建带 config、删除、扩分区）、`describe_configs`/`alter_configs`（保留未改配置合并写回）、`delete_records` 数据清理 |
+| `kafka/producer_service.rs` | 消息发送（支持 Base64 二进制 key/value、Headers） |
+| `kafka/consumer_service.rs` | 实时消费（每会话独立 StreamConsumer + assign/seek，停止即释放）与批量 `fetch_messages`（过滤/时间戳/事务隔离/Base64 容错） |
+| `kafka/group_service.rs` | 组列表/详情（`committed_offsets` 免 assign 查询 + 分批并发水位计算 Lag）、`delete_groups`、`reset_group_offsets`（未加入组直接 `rd_kafka_commit` 写 Offset） |
+| `kafka/import_export_service.rs` | JSONL/CSV 导入导出与取消标志 |
+| `logging/log_service.rs` | `tracing_subscriber` Layer，把后端日志接入内存环形缓冲和 `CoreEvent::Log` |
 
-### AppState
+### 凭据与数据安全
 
-```rust
-pub struct AppState {
-    pub store: Arc<RwLock<ConnectionStore>>,        // 持久化存储
-    pub log_service: Arc<RwLock<LogService>>,        // 日志
-    pub conn_mgr: Arc<RwLock<ConnectionManager>>,    // Kafka 连接池
-    pub consumer_svc: Arc<RwLock<ConsumerService>>,  // 消费者
-    pub cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>, // 导入导出取消
-}
-```
+- 持久化路径：`%APPDATA%\kafka-client\data.json`（首次启动自动从旧 `%APPDATA%\com.kafka-client.app\data.json` 复制迁移）。
+- SASL 密码仅在落盘时加密（`ENC1:<base64>`，DPAPI），内存中为明文。
+- `alter_configs` 在 rdkafka 中会把未包含项重置为默认，因此修改配置前必须先 `describe_configs` 合并未修改的非默认配置再整体提交（`topic_service::alter_config` 已处理）。
+- 重置组 Offset 要求组内无活跃成员（前置检查），且只针对指定 Topic 由 UI 强制填写，避免误重置全集群。
 
-### 前后端类型映射
+## 已知边界
 
-前端 `frontend/src/types/kafka.ts` 是类型定义的唯一来源。Rust 端定义了对应的 struct，使用 `#[serde(rename_all = "camelCase")]` 或 `#[serde(rename = "fieldName")]` 匹配前端传来的 camelCase JSON。
+- rdkafka 0.37 未封装 ACL 与 Quota 管理接口，故未在 UI 提供原生 ACL 管理（可通过高级参数配置 SASL/SSL 认证）。
+- Schema Registry（Avro/Protobuf）与 Kafka Connect 属于外部独立服务，不在核心 Kafka 协议范围内；非 UTF-8 消息以 Base64 保真展示与导出。
 
-新增 IPC 端点需修改：
-1. `src-tauri/src/commands/<name>.rs` — 添加 `#[tauri::command]`
-2. `src-tauri/src/lib.rs` — 注册到 `generate_handler![]`
-3. `frontend/src/services/kafkaApiClient.ts` — 添加 `invoke()` 调用
-4. `frontend/src/types/kafka.ts` — 添加对应类型
 
-### 消息浏览性能优化
+## 开源许可合规约束（必须保持）
 
-`fetch_messages` 复用 fetch consumer（按连接缓存）：
-- 首次调用：创建 BaseConsumer → assign 分区 → poll（较慢）
-- 后续调用：复用缓存的 consumer（跳过 TCP 握手 + 元数据请求）
-- 支持 Docker/WSL 场景的 advertised.listeners 不匹配时自动 localhost 回退
+- 自有代码 MIT（`LICENSE`），第三方组件许可汇总在 `THIRD_PARTY_NOTICES.md`，许可证原文在 `third_party_licenses/`。
+- `src/licenses.rs` 通过 `include_str!` 内嵌这些许可证文本并在「开源许可」弹窗（`ModalState::Licenses`）展示。
+- `scripts/build-windows.ps1` 会把许可证目录、`THIRD_PARTY_NOTICES.md` 与 `LICENSE` 复制到 `release-dist/`。
+- 新增开源依赖（尤其是字体、图标、C/C++ 库或 Apache-2.0 带 NOTICE 的库）时，必须同步更新 `third_party_licenses/`、`THIRD_PARTY_NOTICES.md` 与 `src/licenses.rs`，不可删改原版权声明。
+- 运行期日志写入 `%APPDATA%\kafka-clientpp.log`，panic 写入 `panic.log`。
 
-### 消费者组 Offset/Lag
 
-`group_service::fetch_group_offsets` 通过创建临时 BaseConsumer（设置 group.id 但不 join group）+ assign 全部分区 + `committed()` 发送 OffsetFetch 请求来获取已提交 offset，再结合 `fetch_watermarks` 计算 Lag。此操作为 best-effort，失败时返回空 offsets 列表。
+## 多语言 / 日志 / GitHub 反馈模块约定
 
-### 凭据安全
-
-SASL 密码使用 Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`) 加密后存储在 `data.json` 中：
-- 内存中始终是明文（rdkafka 需要明文密码）
-- 仅落盘时加密（`connection_store::save` 中调用 `security::encrypt_string`）
-- 加密后的密文以 `ENC1:<base64>` 格式存储
-- 加密绑定到当前 Windows 用户账户（同一用户才能解密）
-
-### 错误处理
-
-- Rust 命令返回 `Result<T, String>`，`Err(String)` 会被 Tauri 转为异常抛给前端
-- 部分命令使用 `Ok(json!({"success": false, "error": ...}))` 模式（注意两种模式的区别）
-- 前端 `catch` 块捕获后通过 `message.error()` 展示
-- 所有 Kafka 操作需先通过 `get_active_conn()` 检查激活连接
-
-## 构建配置
-
-| 文件 | 用途 |
-|------|------|
-| `vite.config.ts` | Vite 前端构建（root: frontend, outDir: ../dist/renderer） |
-| `src-tauri/tauri.conf.json` | Tauri 窗口/打包配置 |
-| `src-tauri/Cargo.toml` | Rust 依赖 |
-| `src-tauri/capabilities/default.json` | Tauri v2 权限声明 |
-| `tsconfig.json` | 引用 `tsconfig.web.json` |
-| `tsconfig.web.json` | 前端 TypeScript 配置 |
-
-## 已知限制
-
-- SSL/SASL 需要 OpenSSL 库后重新编译：默认 Cargo.toml 中 rdkafka 未启用 `ssl`/`sasl` features，运行时若连接配置了 SSL/SASL 会返回编译提示错误
-- `connection_test` 不返回 `cluster_id`（rdkafka 0.37 Metadata API 限制）
-- 消息 Value/Key 使用 `String::from_utf8_lossy` 转换，二进制消息（Avro/Protobuf）会损坏
-- 消费者组 Offset/Lag 查询需要 assign 全部分区，大型集群可能较慢
-- 跨平台：当前仅打包 Windows NSIS，macOS/Linux 需要 fallback 加密实现
+- **多语言（`src/i18n.rs`）**：使用进程级原子变量保存当前语言（`zh-CN` / `en-US`）。静态标签用 `tr("中文")` 查字典，新页面推荐直接用 `ch("中文", "English")` 行内双语，避免漏配字典。语言持久化在 `AppSettings.language`（serde default `zh-CN`），切换时调用 `i18n::set_language` + 保存设置。
+- **日志**：`init_tracing_with_file` 同时注册 `LogLayer`（内存环形缓冲 + UI 广播）和写入 `data_dir/app.log` 的 `fmt` 层。新增业务审计日志直接用 `tracing::info!/warn!/error!`（严禁记录密码、Token、配置敏感值）。「关于 → 运行日志」菜单项显示未读 error 数。
+- **反馈（`src/feedback.rs` + `src/pages/feedback.rs`）**：HTTP 调用使用 `ureq 2`（rustls），放在 `spawn_blocking` 中执行；URL 跳转用 `open::that`。GitHub 公开 API 不支持向 Issue 正文上传文件附件，因此设计为「正文 `<details>` 内嵌日志（有长度上限）+ 本地 `feedback-logs.log` 供手动拖拽上传」。Token 绝不写盘。

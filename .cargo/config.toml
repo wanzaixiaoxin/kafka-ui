@@ -1,0 +1,6 @@
+[env]
+OPENSSL_DIR = { value = ".deps/openssl/Library", relative = true, force = false }
+OPENSSL_ROOT_DIR = { value = ".deps/openssl/Library", relative = true, force = false }
+OPENSSL_LIB_DIR = { value = ".deps/openssl/Library/lib", relative = true, force = false }
+OPENSSL_INCLUDE_DIR = { value = ".deps/openssl/Library/include", relative = true, force = false }
+CMAKE_PREFIX_PATH = { value = ".deps/openssl/Library", relative = true, force = false }

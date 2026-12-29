@@ -1,7 +1,6 @@
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/icons/icon.ico
+/target/
+/.deps/
+/release-dist/
 *.local
 .vscode/
 .idea/
@@ -11,7 +10,4 @@ src-tauri/icons/icon.ico
 .DS_Store
 Thumbs.db
 Desktop.ini
-npm-debug.log*
 .env
-.env.local
-*.tsbuildinfo
