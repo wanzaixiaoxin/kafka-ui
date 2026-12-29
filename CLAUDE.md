@@ -69,13 +69,14 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 - **持久化路径**：`%APPDATA%\kafka-client\data.json`（首次启动自动从旧 `%APPDATA%\com.kafka-client.app\data.json` 复制迁移）。
 - SASL 密码仅在落盘时通过 DPAPI 加密（`ENC1:<base64>`），内存中为明文；反馈日志通过正则脱敏密码与 Token。
 
-## 多集群多窗口隔离约定（重要）
+## 集群多页签隔离约定（重要）
 
-- **激活连接按窗口持有**：`KafkaApp.active_conn_id` 是当前窗口自己的激活连接。`ConnectionStore.active_id` 只作为新开窗口的初始默认值（`set_default_connection` 静默持久化），任何已打开窗口都不会因其他窗口切换连接而改变连接。
-- **后端方法全部显式传 `conn_id`**：`KafkaCore` 的查询/浏览/新建 Topic/导出方法第一个参数都是 `conn_id: &str`（内部经 `conn_by_id` / `admin_for` 获取该连接的池化 Admin），严禁在核心里重新引入读全局 `active_id` 的隐式依赖。连接测试用显式传入的 `ConnectionRecord`；保存/删除连接配置是全局共享的本地列表操作。
-- **事件与进度隔离**：`CoreEvent::ConnectionChanged` 仅通知刷新共享连接列表（`refresh_connections_list`），不会覆盖窗口的 `active_conn_id`；若某窗口激活的连接在其他窗口被删除，则该窗口自动清空并回到概览。导出进度携带 `tag`（取窗口的 `window_token`），`cancel_flags` 也按 `tag` 存储，多窗口同时导出互不取消或串进度。
-- **窗口标题**：`Render` 中对比 `last_set_window_title` 后调用 `window.set_window_title("Kafka Client - 连接名")`，保证多窗口在任务栏和桌面上一眼区分。
-- **切换连接防串数据**：`switch_connection_in_window` 先异步 `prepare_connection`（只预热该连接 Admin/元数据，不改全局状态），成功后更新本窗口 `active_conn_id` 并调用 `refresh_view_after_conn_change`（清空旧集群详情缓存；详情页退回对应列表页）。`load_topics` / `describe_group` 等回调带回 `cid_check` 校验，过期响应直接丢弃。
+- **单窗口多页签**：多集群在同一主窗口内以 `ClusterTab` 页签共存（`self.tabs: Vec<ClusterTab>`，`active_tab_idx` 为当前页签），不再按集群开独立窗口。
+- **快照保存/恢复**：`ClusterTab` 是纯数据结构体（不含控件实体）。切换页签时 `save_current_tab_snapshot` 把 `KafkaApp` 当前业务字段写回旧页签，再 `restore_active_tab_snapshot` 把目标页签快照写回 `self`（同步 `topic_search` / `group_search` / `ex_topic` 输入框文本与 `window_token = tab.token`）。页面继续直接读 `self.topics` 等原字段。
+- **`ws_page` 记忆**：只有工作区页面（Dashboard / Topics / TopicDetail / Groups / GroupDetail / Export）在保存时覆盖 `tab.ws_page`；从全局页（连接管理、设置、日志、反馈）点击某集群页签时恢复该页签原先的工作页面。
+- **导出隔离**：`window_token` 始终等于当前页签的 `token`（也作导出任务 `tag`）。`ExportProgress` 事件按 `tag` 找页签：后台页签只更新 `tabs[i].ex_*` 不弹 Toast；已关闭页签的事件忽略；当前页签更新 `self.ex_*` 并同步快照。
+- **打开/切换/关闭**：顶部下拉走 `select_or_open_cluster_tab`（已有同连接页签则切回，无则新建）；连接列表「在此页打开」走 `retarget_current_tab`（保留 token 替换当前页签快照并加载新集群 Topic），「新页签打开」走 `open_cluster_tab`（始终新建独立页签，支持同集群对比）。`close_cluster_tab` 在 `idx < active_tab_idx` 时仅减索引；关掉最后一页签时清空状态回 Dashboard。
+- **窗口与无终端**：`main.rs` 固定 `#![windows_subsystem = "windows"]`（含 Debug 所有构建均无控制台窗口）；默认窗口尺寸取 `cx.primary_display().visible_bounds().size` 的 88%（上限 1240×760）居中，`window_min_size` 为 960×600。日志统一走 `app.log` 文件与界面日志页。
 
 ## 多语言、反馈与开源许可合规
 

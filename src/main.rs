@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![windows_subsystem = "windows"]
 
 mod app;
 mod feedback;
@@ -24,7 +24,6 @@ fn main() {
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("PANIC: {info}\n{}", std::backtrace::Backtrace::force_capture());
         let _ = std::fs::write(panic_dir.join("panic.log"), &msg);
-        eprintln!("{msg}");
     }));
 
     let (log_service, events_tx) = init_tracing_with_file(&data_dir);
@@ -38,9 +37,7 @@ fn main() {
     let rt = Arc::new(rt);
 
     let core = Arc::new(KafkaCore::new(data_dir.clone(), log_service, events_tx.clone()));
-    let initial_settings = core.store.blocking_read().get_settings();
-    let initial_theme = initial_settings.theme.clone();
-    i18n::set_language(&initial_settings.language);
+    let initial_theme = core.store.blocking_read().get_settings().theme;
 
     gpui_platform::application()
         .with_assets(ely_core::Assets)
@@ -56,7 +53,16 @@ fn main() {
             };
             Theme::set_mode_now(mode, cx);
 
-            let bounds = Bounds::centered(None, size(px(1360.0), px(880.0)), cx);
+            // Fit common displays (1366x768 laptops and scaled 1080p screens):
+            // 88% of the primary display's usable work area (excludes taskbar), capped at 1240x760.
+            let work_size = cx
+                .primary_display()
+                .map(|d| d.visible_bounds().size)
+                .unwrap_or_else(|| size(px(1366.0), px(768.0)));
+            let win_w = (work_size.width * 0.88).min(px(1240.0));
+            let win_h = (work_size.height * 0.88).min(px(760.0));
+            let bounds = Bounds::centered(None, size(win_w, win_h), cx);
+
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -64,7 +70,7 @@ fn main() {
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
-                window_min_size: Some(size(px(1100.0), px(700.0))),
+                window_min_size: Some(size(px(960.0), px(600.0))),
                 inactive_frame_interval: None,
                 ..Default::default()
             };
@@ -78,10 +84,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 match opening.await {
                     Ok(_) => {
-                        cx.update(|cx| {
-                            cx.activate(true);
-
-                        });
+                        cx.update(|cx| cx.activate(true));
                     }
                     Err(e) => {
                         tracing::error!("Failed to open window: {e}");

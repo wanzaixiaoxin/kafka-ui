@@ -46,6 +46,10 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 .icon(IconName::Plus)
                 .primary()
                 .on_click(move |_, _, cx| {
+                    if v_new.read(cx).active_conn_id.is_none() {
+                        v_new.update(cx, |v, cx| v.toast(cx, ch("请先通过顶部下拉打开一个集群页签", "Open a cluster tab first"), Severity::Warning));
+                        return;
+                    }
                     if v_new.read(cx).is_active_read_only() {
                         v_new.update(cx, |v, cx| v.toast(cx, ch("当前连接处于只读保护，无法新建 Topic", "Read-only guard blocks topic creation"), Severity::Warning));
                         return;

@@ -14,7 +14,7 @@ use ely_core::primitives::{FocusScope, IconName, Severity};
 use ely_core::theme::{ActiveTheme, Mode, Theme};
 use ely_core::forms::Choice;
 use ely_core::forms::Select;
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, size,
+use gpui::{StatefulInteractiveElement,
     AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, div, px,
 };
@@ -74,6 +74,61 @@ pub enum ModalState {
     AboutProduct,
 }
 
+#[derive(Clone)]
+pub struct ClusterTab {
+    pub token: String,
+    pub conn_id: Option<String>,
+    pub ws_page: Page,
+    pub overview: Option<ClusterOverview>,
+    pub topics: Vec<TopicInfo>,
+    pub topic_search_text: String,
+    pub show_internal_topics: bool,
+    pub topic_detail: Option<TopicDetail>,
+    pub topic_offsets: Vec<PartitionOffset>,
+    pub topic_configs: Vec<ConfigEntryInfo>,
+    pub topic_detail_tab: String,
+    pub td_part_sel: String,
+    pub td_messages: Vec<ConsumedMessage>,
+    pub groups: Vec<ConsumerGroupInfo>,
+    pub group_search_text: String,
+    pub group_detail: Option<ConsumerGroupDetail>,
+    pub group_detail_tab: String,
+    pub ex_topic_text: String,
+    pub ex_progress: Option<ExportProgress>,
+    pub ex_running: bool,
+}
+
+fn is_workspace_page(p: &Page) -> bool {
+    matches!(p, Page::Dashboard | Page::Topics | Page::TopicDetail(_) | Page::Groups | Page::GroupDetail(_) | Page::Export)
+}
+
+impl ClusterTab {
+    fn blank(conn_id: Option<String>, token: String) -> Self {
+        Self {
+            token,
+            conn_id,
+            ws_page: Page::Topics,
+            overview: None,
+            topics: Vec::new(),
+            topic_search_text: String::new(),
+            show_internal_topics: false,
+            topic_detail: None,
+            topic_offsets: Vec::new(),
+            topic_configs: Vec::new(),
+            topic_detail_tab: "messages".to_string(),
+            td_part_sel: "all".to_string(),
+            td_messages: Vec::new(),
+            groups: Vec::new(),
+            group_search_text: String::new(),
+            group_detail: None,
+            group_detail_tab: "offsets".to_string(),
+            ex_topic_text: String::new(),
+            ex_progress: None,
+            ex_running: false,
+        }
+    }
+}
+
 pub struct KafkaApp {
     pub(crate) _rt: Arc<Runtime>,
     pub(crate) rt: tokio::runtime::Handle,
@@ -83,6 +138,8 @@ pub struct KafkaApp {
     pub(crate) page: Page,
     pub(crate) return_page: Option<Page>,
     pub(crate) window_token: String,
+    pub(crate) tabs: Vec<ClusterTab>,
+    pub(crate) active_tab_idx: usize,
     pub(crate) last_set_window_title: Option<String>,
     pub(crate) topic_detail_tab: String,
     pub(crate) group_detail_tab: String,
@@ -236,6 +293,8 @@ impl KafkaApp {
             page: Page::Dashboard,
             return_page: None,
             window_token: token,
+            tabs: Vec::new(),
+            active_tab_idx: 0,
             last_set_window_title: None,
             topic_detail_tab: "messages".to_string(),
             group_detail_tab: "offsets".to_string(),
@@ -400,7 +459,19 @@ impl KafkaApp {
 
         window.focus(&app.root_focus, cx);
         app.refresh_connections_list(cx);
-        app.refresh_view_after_conn_change(cx);
+        if let Some(cid) = app.active_conn_id.clone() {
+            let seq = WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tab_token = format!("tab-init-{}-{}", chrono::Local::now().timestamp_millis(), seq);
+            let mut first = ClusterTab::blank(Some(cid), tab_token);
+            first.ws_page = Page::Topics;
+            app.window_token = first.token.clone();
+            app.tabs.push(first);
+            app.page = Page::Topics;
+            app.restore_active_tab_snapshot(cx);
+            app.load_topics(cx);
+        } else {
+            app.page = Page::Dashboard;
+        }
 
         app
     }
@@ -447,6 +518,10 @@ impl KafkaApp {
             }
             CoreEvent::ExportProgress(p) => {
                 if p.tag != self.window_token {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.token == p.tag) {
+                        tab.ex_running = p.status == "running";
+                        tab.ex_progress = Some(p);
+                    }
                     return;
                 }
                 let done = p.status != "running";
@@ -459,6 +534,10 @@ impl KafkaApp {
                 }
                 self.ex_running = p.status == "running";
                 self.ex_progress = Some(p);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.ex_running = self.ex_running;
+                    tab.ex_progress = self.ex_progress.clone();
+                }
                 cx.notify();
             }
             CoreEvent::Log(entry) => {
@@ -521,78 +600,6 @@ impl KafkaApp {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn refresh_view_after_conn_change(&mut self, cx: &mut Context<Self>) {
-        self.topic_detail = None;
-        self.topic_offsets.clear();
-        self.topic_configs.clear();
-        self.td_messages.clear();
-        self.group_detail = None;
-        self.overview = None;
-        self.notice = None;
-
-        match self.page.clone() {
-            Page::TopicDetail(_) => self.page = Page::Topics,
-            Page::GroupDetail(_) => self.page = Page::Groups,
-            _ => {}
-        }
-
-        match self.page.clone() {
-            Page::Dashboard => self.reload_overview(cx),
-            Page::Topics => self.load_topics(cx),
-            Page::Groups => self.load_groups(cx),
-            _ => {}
-        }
-        if self.topics.is_empty() && self.active_conn_id.is_some() {
-            self.load_topics(cx);
-        }
-    }
-
-    pub(crate) fn switch_connection_in_window(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.about_open = false;
-        let core = self.core.clone();
-        let cid = id.to_string();
-        self.spawn_bg(cx, async move { core.prepare_connection(&cid).await }, move |view, res, cx| {
-            match res {
-                Ok(conn) => {
-                    let cid_def = conn.id.clone();
-                    view.active_conn_id = Some(cid_def.clone());
-                    let core2 = view.core.clone();
-                    view.spawn_bg(cx, async move { core2.set_default_connection(&cid_def).await }, |_, _, _| {});
-                    view.refresh_view_after_conn_change(cx);
-                    view.toast(cx, format!("{} {}", ch("当前窗口已切换至", "This window switched to"), conn.name), Severity::Success);
-                }
-                Err(e) => {
-                    view.toast(cx, e, Severity::Danger);
-                }
-            }
-            cx.notify();
-        });
-    }
-
-    pub(crate) fn open_new_window(&self, initial_conn: Option<String>, cx: &mut App) {
-        let init_title = initial_conn.as_ref()
-            .and_then(|id| self.connections.iter().find(|c| &c.id == id).map(|c| c.name.clone()))
-            .map(|n| format!("Kafka Client - {n}"))
-            .unwrap_or_else(|| "Kafka Client".to_string());
-        let bounds = Bounds::centered(None, size(px(1360.0), px(880.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(init_title.into()),
-                appears_transparent: false,
-                traffic_light_position: None,
-            }),
-            window_min_size: Some(size(px(1100.0), px(700.0))),
-            inactive_frame_interval: None,
-            ..Default::default()
-        };
-        let rt = self._rt.clone();
-        let core = self.core.clone();
-        cx.open_window(options, move |window, cx| {
-            cx.new(|cx| KafkaApp::new(rt, core, initial_conn, window, cx))
-        }).detach();
     }
 
     pub(crate) fn load_topics(&mut self, cx: &mut Context<Self>) {
@@ -725,6 +732,246 @@ impl KafkaApp {
         cx.notify();
     }
 
+    fn save_current_tab_snapshot(&mut self, cx: &Context<Self>) {
+        if self.active_tab_idx >= self.tabs.len() {
+            return;
+        }
+        let ts_text = self.topic_search.read(cx).text().to_string();
+        let gs_text = self.group_search.read(cx).text().to_string();
+        let ex_text = self.ex_topic.read(cx).text().to_string();
+        let tab = &mut self.tabs[self.active_tab_idx];
+        tab.conn_id = self.active_conn_id.clone();
+        if is_workspace_page(&self.page) {
+            tab.ws_page = self.page.clone();
+        }
+        tab.overview = self.overview.clone();
+        tab.topics = self.topics.clone();
+        tab.topic_search_text = ts_text;
+        tab.show_internal_topics = self.show_internal_topics;
+        tab.topic_detail = self.topic_detail.clone();
+        tab.topic_offsets = self.topic_offsets.clone();
+        tab.topic_configs = self.topic_configs.clone();
+        tab.topic_detail_tab = self.topic_detail_tab.clone();
+        tab.td_part_sel = self.td_part_sel.clone();
+        tab.td_messages = self.td_messages.clone();
+        tab.groups = self.groups.clone();
+        tab.group_search_text = gs_text;
+        tab.group_detail = self.group_detail.clone();
+        tab.group_detail_tab = self.group_detail_tab.clone();
+        tab.ex_topic_text = ex_text;
+        tab.ex_progress = self.ex_progress.clone();
+        tab.ex_running = self.ex_running;
+    }
+
+    fn restore_active_tab_snapshot(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab_idx >= self.tabs.len() {
+            return;
+        }
+        let t = self.tabs[self.active_tab_idx].clone();
+        self.active_conn_id = t.conn_id;
+        self.page = t.ws_page;
+        self.overview = t.overview;
+        self.topics = t.topics;
+        self.topic_search_text = t.topic_search_text.clone();
+        self.show_internal_topics = t.show_internal_topics;
+        self.topic_detail = t.topic_detail;
+        self.topic_offsets = t.topic_offsets;
+        self.topic_configs = t.topic_configs;
+        self.topic_detail_tab = t.topic_detail_tab;
+        self.td_part_sel = t.td_part_sel;
+        self.td_messages = t.td_messages;
+        self.groups = t.groups;
+        self.group_search_text = t.group_search_text.clone();
+        self.group_detail = t.group_detail;
+        self.group_detail_tab = t.group_detail_tab;
+        self.ex_progress = t.ex_progress;
+        self.ex_running = t.ex_running;
+        self.td_loading_msgs = false;
+        self.window_token = t.token;
+        self.return_page = None;
+        self.modal = ModalState::None;
+        self.about_open = false;
+
+        self.set_input(&self.topic_search, &t.topic_search_text, cx);
+        self.set_input(&self.group_search, &t.group_search_text, cx);
+        self.set_input(&self.ex_topic, &t.ex_topic_text, cx);
+    }
+
+    pub(crate) fn switch_cluster_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() || idx == self.active_tab_idx {
+            return;
+        }
+        self.save_current_tab_snapshot(cx);
+        self.active_tab_idx = idx;
+        self.restore_active_tab_snapshot(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_cluster_tab(&mut self, conn_id: String, cx: &mut Context<Self>) {
+        self.save_current_tab_snapshot(cx);
+        let seq = WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
+        let token = format!("tab-{}-{}", chrono::Local::now().timestamp_millis(), seq);
+        let mut tab = ClusterTab::blank(Some(conn_id.clone()), token);
+        tab.ws_page = Page::Topics;
+        self.tabs.push(tab);
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.restore_active_tab_snapshot(cx);
+
+        // Warm up this connection in background; never blocks or affects other tabs
+        let core = self.core.clone();
+        let cid_warm = conn_id.clone();
+        self.spawn_bg(cx, async move { core.prepare_connection(&cid_warm).await }, |_, _, _| {});
+        let core_def = self.core.clone();
+        self.spawn_bg(cx, async move { core_def.set_default_connection(&conn_id).await }, |_, _, _| {});
+
+        self.load_topics(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn retarget_current_tab(&mut self, conn_id: &str, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            self.open_cluster_tab(conn_id.to_string(), cx);
+            return;
+        }
+        self.save_current_tab_snapshot(cx);
+        let token = self.tabs[self.active_tab_idx].token.clone();
+        let mut fresh = ClusterTab::blank(Some(conn_id.to_string()), token);
+        fresh.ws_page = Page::Topics;
+        self.tabs[self.active_tab_idx] = fresh;
+        self.restore_active_tab_snapshot(cx);
+        self.load_topics(cx);
+        let core = self.core.clone();
+        let cid = conn_id.to_string();
+        self.spawn_bg(cx, async move { core.set_default_connection(&cid).await }, |_, _, _| {});
+        cx.notify();
+    }
+
+    pub(crate) fn select_or_open_cluster_tab(&mut self, conn_id: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self.tabs.iter().position(|t| t.conn_id.as_deref() == Some(conn_id)) {
+            self.switch_cluster_tab(pos, cx);
+        } else {
+            self.open_cluster_tab(conn_id.to_string(), cx);
+        }
+    }
+
+    pub(crate) fn close_cluster_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.tabs.is_empty() {
+            self.active_tab_idx = 0;
+            self.active_conn_id = None;
+            self.window_token.clear();
+            self.page = Page::Dashboard;
+            self.overview = None;
+            self.topics.clear();
+            self.topic_detail = None;
+            self.group_detail = None;
+            self.td_messages.clear();
+            self.modal = ModalState::None;
+            cx.notify();
+            return;
+        }
+        if idx < self.active_tab_idx {
+            self.active_tab_idx -= 1;
+            cx.notify();
+        } else if idx == self.active_tab_idx {
+            self.active_tab_idx = idx.min(self.tabs.len() - 1);
+            self.restore_active_tab_snapshot(cx);
+            cx.notify();
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn render_cluster_tabbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let colors = cx.theme().colors.clone();
+        let view = cx.entity();
+
+        let mut strip = div()
+            .id("cluster-tabs-strip")
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll();
+
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let base_name = tab.conn_id.as_ref()
+                .and_then(|cid| self.connections.iter().find(|c| &c.id == cid).map(|c| c.name.clone()))
+                .unwrap_or_else(|| ch("未命名连接", "Unnamed").to_string());
+
+            let same_count = self.tabs.iter().filter(|t| t.conn_id == tab.conn_id).count();
+            let label = if same_count > 1 {
+                let ordinal = self.tabs[..idx].iter().filter(|t| t.conn_id == tab.conn_id).count() + 1;
+                format!("{base_name} #{ordinal}")
+            } else {
+                base_name
+            };
+
+            let is_active = idx == self.active_tab_idx;
+            let v_go = view.clone();
+            let v_close = view.clone();
+
+            strip = strip.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if is_active { colors.accent } else { colors.border })
+                    .bg(if is_active { colors.surface } else { colors.surface })
+                    .child(
+                        Button::new(format!("ctab-go-{idx}"), short_text(&label, 22))
+                            .variant(if is_active { ButtonVariant::Subtle } else { ButtonVariant::Ghost })
+                            .on_click(move |_, _, cx| {
+                                v_go.update(cx, |v, cx| v.switch_cluster_tab(idx, cx));
+                            }),
+                    )
+                    .child(
+                        Button::new(format!("ctab-close-{idx}"), "×")
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(move |_, _, cx| {
+                                v_close.update(cx, |v, cx| v.close_cluster_tab(idx, cx));
+                            }),
+                    ),
+            );
+        }
+
+        let v_manage = view.clone();
+        div()
+            .flex()
+            .flex_none()
+            .w_full()
+            .h(px(44.0))
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .border_b_1()
+            .border_color(colors.border)
+            .bg(colors.sunken)
+            .child(strip)
+            .child(
+                Button::new("ctab-manage-connections", ch("管理连接", "Connections"))
+                    .variant(ButtonVariant::Ghost)
+                    .icon(IconName::Database)
+                    .on_click(move |_, _, cx| {
+                        v_manage.update(cx, |v, cx| {
+                            v.about_open = false;
+                            v.return_page = None;
+                            v.page = Page::Connections;
+                            v.refresh_connections_list(cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn nav_button(&self, id: &'static str, icon: IconName, label: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.page.nav_key() == id;
         let view = cx.entity();
@@ -788,11 +1035,11 @@ impl KafkaApp {
             let choices: Vec<Choice> = self.connections.iter().map(|c| Choice::new(c.id.clone(), c.name.clone())).collect();
             let v_switch = root_entity.clone();
             let mut sel = Select::new("header-conn-select", choices)
-                .placeholder(ch("选择连接", "Select connection"))
+                .placeholder(ch("打开/切换集群页签", "Open/switch cluster tab"))
                 .on_change(move |val: &SharedString, _window, cx| {
                     let id = val.to_string();
                     v_switch.update(cx, |v, cx| {
-                        v.switch_connection_in_window(&id, cx);
+                        v.select_or_open_cluster_tab(&id, cx);
                     });
                 });
             if let Some(ref id) = self.active_conn_id {
@@ -841,10 +1088,6 @@ impl KafkaApp {
             .bg(colors.overlay)
             .shadow_md()
             .occlude()
-            .child(item_btn("menu-new-window", ch("打开新窗口", "Open New Window").to_string(), IconName::AppWindow, Box::new(|v, cx| {
-                let cid = v.active_conn_id.clone();
-                v.open_new_window(cid, cx);
-            })))
             .child(item_btn("menu-runtime-logs", logs_label, IconName::Bug, Box::new(|v, _cx| {
                 v.return_page = Some(v.page.clone());
                 v.page = Page::Logs;
@@ -1015,10 +1258,7 @@ impl KafkaApp {
 
 impl Render for KafkaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title_now = self.active_conn_id.as_ref()
-            .and_then(|id| self.connections.iter().find(|c| &c.id == id).map(|c| c.name.clone()))
-            .map(|n| format!("Kafka Client - {n}"))
-            .unwrap_or_else(|| "Kafka Client".to_string());
+        let title_now = "Kafka Client".to_string();
         if self.last_set_window_title.as_deref() != Some(title_now.as_str()) {
             window.set_window_title(&title_now);
             self.last_set_window_title = Some(title_now);
@@ -1051,6 +1291,7 @@ impl Render for KafkaApp {
                 .bg(colors.bg)
                 .text_color(colors.fg)
                 .child(self.render_header(window, cx))
+                .child(self.render_cluster_tabbar(cx))
                 .child(
                     div()
                         .flex()

@@ -120,32 +120,28 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         let v_edit = view.clone();
         let v_del = view.clone();
 
-        let id_for_window = id_use.clone();
+        let id_for_tab = c.id.clone();
+        let v_newtab = view.clone();
         let actions = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_1()
             .child(
-                Button::new(format!("cu-{idx}"), if is_active { tr("当前") } else { tr("使用") })
+                Button::new(format!("cu-{idx}"), if is_active { ch("当前页签", "Current Tab") } else { ch("在此页打开", "Open in Current Tab") })
                     .variant(if is_active { ButtonVariant::Subtle } else { ButtonVariant::Primary })
                     .disabled(is_active)
                     .on_click(move |_, _, cx| {
-                        v_use.update(cx, |v, cx| {
-                            let id = id_use.clone();
-                            v.switch_connection_in_window(&id, cx);
-                        });
+                        let id = id_use.clone();
+                        v_use.update(cx, |v, cx| v.retarget_current_tab(&id, cx));
                     }),
             )
             .child(
-                Button::new(format!("cw-{idx}"), ch("新窗口", "New Window"))
+                Button::new(format!("ctab-{idx}"), ch("新页签打开", "Open in New Tab"))
                     .variant(ButtonVariant::Secondary)
-                    .on_click({
-                        let v_win = view.clone();
-                        let id_win = id_for_window.clone();
-                        move |_, _, cx| {
-                            v_win.update(cx, |v, cx| v.open_new_window(Some(id_win.clone()), cx));
-                        }
+                    .on_click(move |_, _, cx| {
+                        let id = id_for_tab.clone();
+                        v_newtab.update(cx, |v, cx| v.open_cluster_tab(id, cx));
                     }),
             )
             .child(
@@ -205,8 +201,12 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             div().child(short_text(&c.brokers.join(", "), 32)).into_any_element(),
             div().child(c.client_id.clone()).into_any_element(),
             sec_tags.into_any_element(),
-            div().child(if is_active { Badge::new(tr("已激活")).tone(Tone::Success) } else { Badge::new(tr("未激活")).tone(Tone::Neutral) }).into_any_element(),
-            actions.into_any_element(),
+                        {
+                let tab_count = app.tabs.iter().filter(|t| t.conn_id.as_deref() == Some(c.id.as_str())).count();
+                if is_active { div().child(Badge::new(ch("当前页签", "Current Tab")).tone(Tone::Success)) }
+                else if tab_count > 0 { div().child(Badge::new(format!("{} {}", ch("已开", "Open"), tab_count)).tone(Tone::Info)) }
+                else { div().child(Badge::new(ch("未打开", "Not open")).tone(Tone::Neutral)) }
+            }.into_any_element(),            actions.into_any_element(),
         ]);
     }
 
