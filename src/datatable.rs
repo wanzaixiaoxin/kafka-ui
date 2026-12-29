@@ -45,7 +45,7 @@ impl Default for TableViewState {
     fn default() -> Self {
         Self {
             page: 1,
-            page_size: 50,
+            page_size: 20,
             sort_by: String::new(),
             sort_desc: false,
         }
@@ -145,7 +145,7 @@ impl KafkaApp {
 fn apply_width<E: Styled>(el: E, w: ColWidth) -> E {
     match w {
         ColWidth::Fixed(px_val) => el.w(px(px_val)).flex_none(),
-        ColWidth::Flex => el.flex_1().min_w(px(120.0)),
+        ColWidth::Flex => el.flex_1().min_w(px(100.0)),
     }
 }
 
@@ -182,7 +182,10 @@ pub fn render_paged_table(
             let cell = div()
                 .px_3()
                 .py_2()
+                .min_w_0()
+                .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .child(col.label.clone());
             header_row = header_row.child(apply_width(cell, col.width).into_any_element());
         } else {
@@ -198,8 +201,11 @@ pub fn render_paged_table(
                 .id(format!("{base_id}-th-{i}"))
                 .px_3()
                 .py_2()
-                .cursor_pointer()
+                .min_w_0()
+                .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
+                .cursor_pointer()
                 .text_color(txt_color)
                 .hover(|s| s.bg(colors.hover))
                 .child(label)
@@ -214,7 +220,7 @@ pub fn render_paged_table(
         }
     }
 
-    let mut body = div().flex().flex_col().w_full();
+    let mut body = div().flex().flex_col().w_full().text_size(px(13.0));
     if page_rows.is_empty() {
         body = body.child(
             div()
@@ -242,18 +248,43 @@ pub fn render_paged_table(
                 let w = columns.get(c_idx).map(|c| c.width).unwrap_or(ColWidth::Flex);
                 let wrapped = div()
                     .px_3()
-                    .py_1()
-                    .min_w_0()
+                    .py(px(4.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(cell);
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(cell),
+                    );
                 row = row.child(apply_width(wrapped, w));
             }
             body = body.child(row);
         }
     }
+
+    let body_max_h = (app.viewport_height - 680.0).clamp(170.0, 460.0);
+    let body_viewport = div()
+        .id(format!("{base_id}-body-scroll"))
+        .w_full()
+        .min_w_0()
+        .max_h(px(body_max_h))
+        .overflow_y_scroll()
+        .child(body);
+
+    let min_table_w: f32 = columns
+        .iter()
+        .map(|c| match c.width {
+            ColWidth::Fixed(w) => w,
+            ColWidth::Flex => 100.0,
+        })
+        .sum();
+    let table_w = (app.viewport_width - 268.0).max(min_table_w);
 
     let table_scroll = div()
         .id(format!("{base_id}-tbl-scroll"))
@@ -264,10 +295,9 @@ pub fn render_paged_table(
             div()
                 .flex()
                 .flex_col()
-                .w_full()
-                .min_w(px(680.0))
+                .w(px(table_w))
                 .child(header_row)
-                .child(body),
+                .child(body_viewport),
         );
 
     // Pager bar

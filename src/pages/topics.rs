@@ -105,7 +105,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             div().child(t.partitions.to_string()).into_any_element(),
             div().child(t.replicas.to_string()).into_any_element(),
             div().child(if t.is_internal { Badge::new(tr("内部")).tone(Tone::Warning) } else { Badge::new(tr("业务")).tone(Tone::Info) }).into_any_element(),
-            Button::new(format!("t-det-{i}"), tr("详情")).variant(ButtonVariant::Link).on_click(move |_, _, cx| {
+            Button::new(format!("t-det-{i}"), tr("详情")).variant(ButtonVariant::Link).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
                 v_det.update(cx, |v, cx| v.open_topic_detail(&name, cx));
             }).into_any_element(),
         ]);

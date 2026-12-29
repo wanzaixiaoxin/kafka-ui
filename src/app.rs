@@ -143,6 +143,8 @@ pub struct KafkaApp {
     pub(crate) return_page: Option<Page>,
     pub(crate) window_token: String,
     pub(crate) table_states: std::collections::HashMap<String, crate::datatable::TableViewState>,
+    pub(crate) viewport_width: f32,
+    pub(crate) viewport_height: f32,
     pub(crate) tabs: Vec<ClusterTab>,
     pub(crate) active_tab_idx: usize,
     pub(crate) last_set_window_title: Option<String>,
@@ -312,6 +314,8 @@ impl KafkaApp {
             return_page: None,
             window_token: token,
             table_states: std::collections::HashMap::new(),
+            viewport_width: 1280.0,
+            viewport_height: 800.0,
             tabs: Vec::new(),
             active_tab_idx: 0,
             last_set_window_title: None,
@@ -1286,6 +1290,9 @@ impl KafkaApp {
 
 impl Render for KafkaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        self.viewport_width = vp.width.into();
+        self.viewport_height = vp.height.into();
         let title_now = "Kafka Client".to_string();
         if self.last_set_window_title.as_deref() != Some(title_now.as_str()) {
             window.set_window_title(&title_now);

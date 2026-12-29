@@ -211,15 +211,15 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 let v_det = view.clone();
                 let key_str = m.key.clone().unwrap_or_else(|| "-".to_string());
                 let val_cell = if m.value_base64.is_some() {
-                    div().flex().gap_2().items_center().child(Badge::new(ch("二进制", "Base64")).tone(Tone::Warning)).child(div().text_ellipsis().whitespace_nowrap().child(short_text(&m.value, 80))).into_any_element()
+                    div().flex().gap_2().items_center().w_full().min_w_0().overflow_hidden().child(Badge::new(ch("二进制", "Base64")).tone(Tone::Warning)).child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(short_text(&m.value, 80))).into_any_element()
                 } else {
-                    div().text_ellipsis().whitespace_nowrap().child(m.value.clone()).into_any_element()
+                    div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(m.value.clone()).into_any_element()
                 };
                 rows.push(vec![
-                    div().child(crate::ui_helpers::fmt_ts(m.timestamp)).into_any_element(),
-                    div().child(m.partition.to_string()).into_any_element(),
-                    div().child(m.offset.clone()).into_any_element(),
-                    div().child(key_str).into_any_element(),
+                    div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::ui_helpers::fmt_ts(m.timestamp)).into_any_element(),
+                    div().w_full().min_w_0().overflow_hidden().child(m.partition.to_string()).into_any_element(),
+                    div().w_full().min_w_0().overflow_hidden().child(m.offset.clone()).into_any_element(),
+                    div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(key_str).into_any_element(),
                     val_cell,
                     Button::new(format!("td-msg-{i}"), ch("详情", "Details")).variant(ButtonVariant::Link).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
                         v_det.update(cx, |v, cx| v.open_message_detail(&clone_for_detail, cx));
@@ -227,12 +227,12 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 ]);
             }
             let msg_cols = vec![
-                Column::new(ch("时间戳", "Timestamp"), "timestamp", ColWidth::Fixed(165.0)),
-                Column::new(ch("分区", "Partition"), "partition", ColWidth::Fixed(75.0)),
-                Column::new("Offset", "offset", ColWidth::Fixed(110.0)),
-                Column::new("Key", "key", ColWidth::Fixed(200.0)),
+                Column::new(ch("时间戳", "Timestamp"), "timestamp", ColWidth::Fixed(184.0)),
+                Column::new(ch("分区", "Partition"), "partition", ColWidth::Fixed(56.0)),
+                Column::new("Offset", "offset", ColWidth::Fixed(96.0)),
+                Column::new("Key", "key", ColWidth::Fixed(180.0)),
                 Column::new("Value", "value", ColWidth::Flex),
-                Column::new(ch("操作", "Actions"), "", ColWidth::Fixed(90.0)),
+                Column::new(ch("操作", "Actions"), "", ColWidth::Fixed(76.0)),
             ];
 
             let filter_rows = build_query_form(app, cx, view.clone(), topic_name);
