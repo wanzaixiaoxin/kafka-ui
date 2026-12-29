@@ -159,7 +159,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
     let mut root = div().flex().flex_col().gap_3();
     root = root.child(page_title(ch("消息导出", "Message Export")).child(muted_hint(ch("将 Topic 中的消息导出为 JSONL 或 CSV 文件，支持导出过程中取消；二进制字段以 valueBase64 保留", "Export topic messages to JSONL or CSV with cancellable progress"), cx)));
     root = root.child(section_card(ch("导出条件", "Export Options"), export_card, cx));
-    root = root.child(muted_hint(ch("提示：如需按指定分区或 Offset 范围导出，可在 Topic 详情的「消息浏览」中设置条件拉取后点击「导出本次结果」。", "Tip: for specific partition or offset ranges, use Topic Details -> Messages -> Export."), cx));
+    root = root.child(muted_hint(ch("提示：如需按指定分区或 Offset 范围导出，可在 Topic 详情的「消息浏览」中设置条件查询后点击「导出本次结果」。", "Tip: for specific partition or offset ranges, use Topic Details -> Messages -> Export."), cx));
 
     page_scroll("export-scroll", root).into_any_element()
 }

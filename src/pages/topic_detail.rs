@@ -194,7 +194,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                     v_export_msgs.update(cx, |v, cx| export_messages_jsonl(v, cx, &msgs));
                 });
 
-            let fetch_btn = Button::new("td-fetch-btn", ch("拉取消息", "Fetch"))
+            let fetch_btn = Button::new("td-fetch-btn", ch("查询消息", "Query"))
                 .primary()
                 .loading(app.td_loading_msgs)
                 .on_click(move |_, _, cx| {
@@ -301,7 +301,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                                     .flex_wrap()
                                     .items_center()
                                     .gap_4()
-                                    .child(Switch::new("td-fb", app.td_from_beginning).label(ch("从头拉取", "From Beginning")).on_change(move |on, _, cx| {
+                                    .child(Switch::new("td-fb", app.td_from_beginning).label(ch("从最早开始", "Earliest")).on_change(move |on, _, cx| {
                                         v_fb.update(cx, |v, cx| { v.td_from_beginning = on; cx.notify(); });
                                     }))
                                     .child(Switch::new("td-rx", app.td_regex).label(ch("正则过滤", "Regex")).on_change(move |on, _, cx| {
@@ -315,7 +315,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 } else { None });
 
             let msg_hint = if app.td_loading_msgs {
-                ch("正在拉取消息…", "Fetching messages...").to_string()
+                ch("正在查询消息…", "Querying messages...").to_string()
             } else {
                 format!("{} ({})", msgs_len_label(app.td_messages.len()), ch("点击「详情」查看完整 JSON 与 Headers", "Click Details for full JSON and headers"))
             };
@@ -338,7 +338,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
 }
 
 fn msgs_len_label(n: usize) -> String {
-    if crate::i18n::is_en() { format!("{n} messages fetched (showing up to 300)") } else { format!("共拉取 {n} 条消息（列表最多显示前 300 条）") }
+    if crate::i18n::is_en() { format!("{n} messages matched (showing up to 300)") } else { format!("共查询到 {n} 条消息（列表最多显示前 300 条）") }
 }
 
 pub fn export_messages_jsonl(app: &KafkaApp, cx: &mut Context<KafkaApp>, messages: &[ConsumedMessage]) {

@@ -172,8 +172,6 @@ pub struct KafkaApp {
     pub(crate) log_keyword_text: String,
     pub(crate) error_badge_count: usize,
 
-    pub(crate) set_max_msgs: Entity<TextInput>,
-    pub(crate) set_refresh: Entity<TextInput>,
     pub(crate) detail_text: Entity<TextInput>,
 
     pub(crate) _subscriptions: Vec<Subscription>,
@@ -196,8 +194,6 @@ impl KafkaApp {
         let connections: Vec<ConnectionRecord> = core.store.blocking_read().list().into_iter().cloned().collect();
         let active_conn_id = core.store.blocking_read().get_active().map(|s| s.to_string());
         let logs = core.log_service.get_logs();
-        let max_msgs_text = settings.max_messages.to_string();
-        let refresh_text = settings.auto_refresh_interval.to_string();
 
         let topic_search = make_input(window, cx, tr("搜索 Topic 名称…"), None);
         let group_search = make_input(window, cx, tr("搜索 Group ID…"), None);
@@ -352,16 +348,6 @@ impl KafkaApp {
             log_keyword_text: String::new(),
             error_badge_count: 0,
 
-            set_max_msgs: {
-                let e = make_input(window, cx, "最大保留消息数", None);
-                e.update(cx, |t, cx| t.set_text(max_msgs_text, cx));
-                e
-            },
-            set_refresh: {
-                let e = make_input(window, cx, "自动刷新秒数（0 表示关闭）", None);
-                e.update(cx, |t, cx| t.set_text(refresh_text, cx));
-                e
-            },
             detail_text: cx.new(|cx| TextInput::new(window, cx).multi_line(12, 28).placeholder("消息内容").highlighter(json_highlights)),
 
             _subscriptions: subscriptions,

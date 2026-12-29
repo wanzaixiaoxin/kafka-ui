@@ -1,13 +1,11 @@
-use crate::i18n::{ch, tr};
 use ely_core::buttons::Button;
-use ely_core::forms::{Choice, Input, Select};
-use ely_core::primitives::Severity;
+use ely_core::forms::{Choice, Select};
 use ely_core::theme::{Mode, Theme};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::KafkaApp;
-use crate::pages::topic_detail::read_text;
-use crate::ui_helpers::{labeled_field, muted_hint, section_card};
+use crate::i18n::{ch, tr};
+use crate::ui_helpers::section_card;
 use super::{page_scroll, page_title};
 
 pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
@@ -57,47 +55,25 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         .flex()
         .flex_wrap()
         .gap_4()
-        .child(div().w(px(280.0)).child(labeled_field(ch("界面语言 / Language", "Language / 界面语言"), lang_sel, cx)))
-        .child(div().w(px(280.0)).child(labeled_field(tr("界面外观主题"), theme_sel, cx)));
+        .child(div().w(px(280.0)).child(crate::ui_helpers::labeled_field(ch("界面语言 / Language", "Language / 界面语言"), lang_sel, cx)))
+        .child(div().w(px(280.0)).child(crate::ui_helpers::labeled_field(tr("界面外观主题"), theme_sel, cx)));
 
-    let prefs = div()
+    let root = div()
         .flex()
-        .flex_wrap()
-        .items_end()
+        .flex_col()
         .gap_3()
-        .child(div().w(px(260.0)).child(labeled_field(tr("消费/拉取消息最大保留条数"), Input::new(&app.set_max_msgs), cx)))
-        .child(div().w(px(260.0)).child(labeled_field(tr("自动刷新间隔秒数（0 为关闭）"), Input::new(&app.set_refresh), cx)))
-        .child(Button::new("settings-save", tr("保存偏好设置")).primary().on_click({
-            let v = view.clone();
-            move |_, _, cx| {
-                v.update(cx, |view, cx| {
-                    let max_m = read_text(&view.set_max_msgs, cx).trim().parse::<u32>().unwrap_or(500).clamp(100, 20000);
-                    let refresh = read_text(&view.set_refresh, cx).trim().parse::<u32>().unwrap_or(0).min(3600);
-                    view.settings.max_messages = max_m;
-                    view.settings.auto_refresh_interval = refresh;
-                    let core = view.core.clone();
-                    let s = view.settings.clone();
-                    view.spawn_bg(cx, async move { core.set_settings(s).await }, |view, _saved, cx| {
-                        view.toast(cx, ch("设置已保存", "Settings saved"), Severity::Success);
-                    });
-                });
-            }
-        }));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(page_title(ch("偏好设置", "Preferences")))
+                .child(Button::new("settings-back", ch("← 返回", "← Back")).on_click({
+                    let v = view.clone();
+                    move |_, _, cx| v.update(cx, |v, cx| v.go_back(cx))
+                })),
+        )
+        .child(section_card(ch("外观与语言", "Appearance & Language"), appearance, cx));
 
-    let mut root = div().flex().flex_col().gap_3();
-    root = root.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(page_title(ch("偏好设置", "Preferences")))
-            .child(Button::new("settings-back", ch("← 返回", "← Back")).on_click({
-                let v = view.clone();
-                move |_, _, cx| v.update(cx, |v, cx| { v.go_back(cx); })
-            })),
-    );
-    root = root.child(section_card(ch("外观与语言", "Appearance & Language"), appearance, cx));
-    root = root.child(section_card(tr("偏好设置"), prefs, cx));
-    let _ = muted_hint("", cx);
     page_scroll("settings-scroll", root).into_any_element()
 }

@@ -222,20 +222,6 @@ impl ConnectionStore {
         self.save();
         self.settings.clone()
     }
-
-    pub fn update_settings(&mut self, partial: &serde_json::Value) -> AppSettings {
-        if let Ok(s) = serde_json::from_value::<AppSettings>(partial.clone()) {
-            if s.max_messages > 0 {
-                self.settings.max_messages = s.max_messages;
-            }
-            self.settings.auto_refresh_interval = s.auto_refresh_interval;
-            if !s.theme.is_empty() {
-                self.settings.theme = s.theme;
-            }
-        }
-        self.save();
-        self.settings.clone()
-    }
 }
 
 impl Default for ConnectionStore {

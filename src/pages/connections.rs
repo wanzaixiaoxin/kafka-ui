@@ -266,7 +266,7 @@ pub fn conn_form_fields(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> gpui::Div
                 .bg(cx.theme().colors.sunken)
                 .child(
                     Switch::new("conn-read-only", app.conn_read_only)
-                        .label(ch("只读保护：禁止向该集群生产消息、导入或新建 Topic", "Read-Only Guard: block producing, importing and topic creation"))
+                        .label(ch("只读保护：开启后禁止在此集群上新建 Topic", "Read-Only Guard: block creating topics in this cluster"))
                         .on_change(move |on, _, cx| {
                             v_ro.update(cx, |v, cx| { v.conn_read_only = on; cx.notify(); });
                         }),
