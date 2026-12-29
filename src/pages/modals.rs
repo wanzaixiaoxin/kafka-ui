@@ -1,5 +1,4 @@
-use crate::i18n::ch;
-use crate::i18n::tr;
+use crate::i18n::{ch, tr};
 use std::collections::BTreeMap;
 
 use ely_core::buttons::Button;
@@ -80,6 +79,7 @@ pub fn build_conn_from_form(app: &KafkaApp, cx: &gpui::App) -> Result<Connection
             if ca.is_empty() { None } else { Some(ca) }
         },
         verify_certificate: Some(app.conn_verify_cert),
+        read_only: app.conn_read_only,
         properties,
     })
 }
@@ -225,37 +225,6 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
             )
         }
 
-        ModalState::ConfirmDeleteTopic(name) => {
-            let view_close = cx.entity();
-            let view_confirm = cx.entity();
-            let topic_for_closure = name.clone();
-            Some(
-                ConfirmDialog::new("confirm-del-topic", format!("删除 Topic「{name}」？"), "删除后该 Topic 的所有消息与 Offset 将被集群永久删除，不可恢复。确认删除？", move |_, cx| {
-                    close_modal(&view_close, cx);
-                })
-                .confirm(tr("确认删除"))
-                .destructive()
-                .on_confirm(move |_, cx| {
-                    let topic_call = topic_for_closure.clone();
-                    view_confirm.update(cx, |v, cx| {
-                        v.modal = ModalState::None;
-                        let core = v.core.clone();
-                        v.spawn_bg(cx, async move { core.delete_topic(&topic_call).await }, |view, res, cx| {
-                            match res {
-                                Ok(()) => {
-                                    view.toast(cx, "Topic 已删除", Severity::Success);
-                                    view.load_topics(cx);
-                                }
-                                Err(e) => view.toast(cx, e, Severity::Danger),
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .into_any_element(),
-            )
-        }
-
         ModalState::ConfirmDeleteConnection(id) => {
             let view_close = cx.entity();
             let view_confirm = cx.entity();
@@ -276,126 +245,6 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                                 Ok(()) => {
                                     view.toast(cx, "连接已删除", Severity::Success);
                                     view.reload_connections_and_topics(cx);
-                                }
-                                Err(e) => view.toast(cx, e, Severity::Danger),
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .into_any_element(),
-            )
-        }
-
-        ModalState::ConfirmDeleteGroup(gid) => {
-            let view_close = cx.entity();
-            let view_confirm = cx.entity();
-            let gid_for_outer = gid.clone();
-            Some(
-                ConfirmDialog::new("confirm-del-group", format!("删除消费者组「{gid}」？"), "将删除该消费者组的元数据与已提交的 Offset。组内有活跃成员时 Kafka 会拒绝删除。", move |_, cx| {
-                    close_modal(&view_close, cx);
-                })
-                .confirm(tr("确认删除组"))
-                .destructive()
-                .on_confirm(move |_, cx| {
-                    let gid_call = gid_for_outer.clone();
-                    view_confirm.update(cx, |v, cx| {
-                        v.modal = ModalState::None;
-                        let core = v.core.clone();
-                        let gid_task = gid_call.clone();
-                        let gid_label = gid_call.clone();
-                        v.spawn_bg(cx, async move { core.delete_group(&gid_task).await }, move |view, res, cx| {
-                            match res {
-                                Ok(()) => {
-                                    view.toast(cx, format!("消费者组「{gid_label}」已删除"), Severity::Success);
-                                    if matches!(&view.page, crate::app::Page::GroupDetail(current) if *current == gid_label) {
-                                        view.page = crate::app::Page::Groups;
-                                    }
-                                    view.load_groups(cx);
-                                }
-                                Err(e) => view.toast(cx, e, Severity::Danger),
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .into_any_element(),
-            )
-        }
-
-        ModalState::ConfirmDeleteRecords { topic, partition, offset, label } => {
-            let view_close = cx.entity();
-            let view_confirm = cx.entity();
-            let topic_for_closure = topic.clone();
-            Some(
-                ConfirmDialog::new("confirm-del-records", tr("确认清理 Topic 消息数据？"), label, move |_, cx| {
-                    close_modal(&view_close, cx);
-                })
-                .confirm(tr("执行删除"))
-                .destructive()
-                .on_confirm(move |_, cx| {
-                    let topic_call = topic_for_closure.clone();
-                    view_confirm.update(cx, |v, cx| {
-                        v.modal = ModalState::None;
-                        let core = v.core.clone();
-                        v.spawn_bg(cx, async move {
-                            let offsets_vec = match partition {
-                                Some(p) => vec![(p, offset)],
-                                None => {
-                                    let detail = core.describe_topic(&topic_call).await?;
-                                    detail.partitions.into_iter().map(|p| (p.partition_id, offset)).collect()
-                                }
-                            };
-                            core.delete_records(&topic_call, offsets_vec).await
-                        }, |view, res, cx| {
-                            match res {
-                                Ok(results) => {
-                                    let ok_count = results.iter().filter(|r| r.ok).count();
-                                    let errs: Vec<String> = results.iter().filter_map(|r| r.error.clone()).take(3).collect();
-                                    if errs.is_empty() {
-                                        view.toast(cx, format!("数据清理完成：{ok_count} 个分区已截断"), Severity::Success);
-                                    } else {
-                                        view.toast(cx, format!("部分分区失败（{ok_count} 个成功）：{}", errs.join("; ")), Severity::Warning);
-                                    }
-                                }
-                                Err(e) => view.toast(cx, e, Severity::Danger),
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .into_any_element(),
-            )
-        }
-
-        ModalState::ConfirmResetGroup { group_id, summary, mode, topic, offset, ts_ms } => {
-            let view_close = cx.entity();
-            let view_confirm = cx.entity();
-            let group_for_call = group_id.clone();
-            Some(
-                ConfirmDialog::new("confirm-reset-group", format!("重置消费者组「{group_id}」Offset？"), summary, move |_, cx| {
-                    close_modal(&view_close, cx);
-                })
-                .confirm(tr("确认重置"))
-                .destructive()
-                .on_confirm(move |_, cx| {
-                    let gid_call = group_for_call.clone();
-                    let topic_call = topic.clone();
-                    let mode_call = mode.clone();
-                    view_confirm.update(cx, |v, cx| {
-                        v.modal = ModalState::None;
-                        let core = v.core.clone();
-                        let gid_task = gid_call.clone();
-                        let gid_after = gid_call.clone();
-                        v.spawn_bg(cx, async move {
-                            core.reset_group_offsets(&gid_task, topic_call, mode_call, offset, ts_ms).await
-                        }, move |view, res, cx| {
-                            match res {
-                                Ok(count) => {
-                                    view.toast(cx, format!("成功重置 {count} 个分区的已提交 Offset"), Severity::Success);
-                                    if matches!(&view.page, crate::app::Page::GroupDetail(g) if g == &gid_after) {
-                                        view.load_group_detail_inner(gid_after.clone(), None, cx);
-                                    }
                                 }
                                 Err(e) => view.toast(cx, e, Severity::Danger),
                             }

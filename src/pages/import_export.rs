@@ -1,4 +1,4 @@
-use crate::i18n::tr;
+use crate::i18n::{ch, tr};
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::forms::{Choice, Input, Select};
 use ely_core::primitives::{IconName, Severity};
@@ -175,7 +175,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                         });
                     }
                 }))
-                .child(Button::new("im-start", tr("开始导入")).icon(IconName::Upload).primary().disabled(app.im_running).on_click(move |_, _, cx| {
+                .child(Button::new("im-start", tr("开始导入")).icon(IconName::Upload).primary().disabled(app.im_running || app.is_active_read_only()).on_click(move |_, _, cx| {
                     v_imp_start.update(cx, |v, cx| {
                         let topic = read_text(&v.im_topic, cx).trim().to_string();
                         let path = read_text(&v.im_path, cx).trim().to_string();
@@ -208,6 +208,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     h.spawn(async move { core.cancel_import().await; });
                 })),
         )
+        .child(if app.is_active_read_only() { muted_hint(ch("只读保护已开启：当前连接仅允许导出和浏览，禁止导入。", "Read-only guard is on: import is disabled."), cx) } else { div() })
         .child(progress_view(app.im_progress.as_ref(), app.im_running, "导入进度（current 为已处理行数）", cx));
 
     let mut root = div().flex().flex_col().gap_3();

@@ -1,4 +1,5 @@
 use crate::i18n::{ch, tr};
+use ely_core::theme::ActiveTheme;
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::Input;
@@ -23,6 +24,7 @@ pub fn open_new_form(app: &mut KafkaApp, cx: &mut Context<KafkaApp>) {
     app.conn_ssl = false;
     app.conn_sasl_mech = String::new();
     app.conn_verify_cert = true;
+    app.conn_read_only = false;
     app.show_conn_advanced = false;
     app.modal = ModalState::ConnectionForm;
     cx.notify();
@@ -43,6 +45,7 @@ pub fn open_edit_form(app: &mut KafkaApp, conn: &kafka_core::store::connection_s
     app.conn_ssl = conn.ssl;
     app.conn_sasl_mech = sasl.map(|s| s.mechanism.clone()).unwrap_or_default();
     app.conn_verify_cert = conn.verify_certificate.unwrap_or(true);
+    app.conn_read_only = conn.read_only;
     app.show_conn_advanced = !conn.properties.is_empty();
     app.modal = ModalState::ConnectionForm;
     cx.notify();
@@ -196,6 +199,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     }),
             );
 
+        if c.read_only { sec_tags = sec_tags.child(Badge::new(ch("只读", "RO")).tone(Tone::Warning)); }
         table = table.row([
             div().font_weight(gpui::FontWeight::SEMIBOLD).child(c.name.clone()).into_any_element(),
             div().child(short_text(&c.brokers.join(", "), 32)).into_any_element(),
@@ -217,9 +221,11 @@ pub fn conn_form_fields(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> gpui::Div
     let v_ssl = cx.entity();
     let v_verify = cx.entity();
     let v_adv = cx.entity();
+    let v_sec = cx.entity();
+    let v_ro = cx.entity();
 
     let sasl_choices = vec![
-        Choice::new("none", tr("无（不使用 SASL）")),
+        Choice::new("none", ch("无 SASL 认证", "No SASL")),
         Choice::new("plain", "PLAIN"),
         Choice::new("scram-sha-256", "SCRAM-SHA-256"),
         Choice::new("scram-sha-512", "SCRAM-SHA-512"),
@@ -235,59 +241,95 @@ pub fn conn_form_fields(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> gpui::Div
             });
         });
 
+    let sec_btn = {
+        Button::new("conn-sec-toggle", if app.conn_sec_open { ch("收起安全认证 ▴", "Hide Security ▴") } else { ch("安全认证（SSL / SASL）▾", "Security (SSL / SASL) ▾") })
+            .on_click(move |_, _, cx| {
+                v_sec.update(cx, |v, cx| { v.conn_sec_open = !v.conn_sec_open; cx.notify(); });
+            })
+    };
+
+    let adv_btn = {
+        Button::new("conn-adv-toggle", if app.show_conn_advanced { ch("收起高级选项 ▴", "Hide Advanced ▴") } else { ch("高级选项（Client ID/备注/参数）▾", "Advanced Options ▾") })
+            .on_click(move |_, _, cx| {
+                v_adv.update(cx, |v, cx| { v.show_conn_advanced = !v.show_conn_advanced; cx.notify(); });
+            })
+    };
+
     let mut fields = div().flex().flex_col().gap_3().w_full();
     fields = fields
-        .child(labeled_field(tr("连接名称 *"), Input::new(&app.conn_name), cx))
-        .child(labeled_field(tr("Broker 地址 *（每行一个）"), Input::new(&app.conn_brokers), cx))
-        .child(labeled_field(tr("Client ID"), Input::new(&app.conn_client_id), cx))
+        .child(labeled_field(ch("连接名称 *", "Connection Name *"), Input::new(&app.conn_name), cx))
+        .child(labeled_field(ch("Broker 地址 *（每行一个）", "Brokers * (one per line)"), Input::new(&app.conn_brokers), cx))
         .child(
             div()
-                .flex()
-                .gap_4()
-                .items_center()
-                .child(Switch::new("conn-ssl-switch", app.conn_ssl).label(tr("启用 SSL/TLS 加密")).on_change(move |on, _, cx| {
-                    v_ssl.update(cx, |v, cx| {
-                        v.conn_ssl = on;
-                        cx.notify();
-                    });
-                }))
-                .child(Switch::new("conn-ssl-verify", app.conn_verify_cert).label(tr("校验服务端证书（自签证书可关闭）")).on_change(move |on, _, cx| {
-                    v_verify.update(cx, |v, cx| {
-                        v.conn_verify_cert = on;
-                        cx.notify();
-                    });
-                })),
+                .p_3()
+                .rounded_lg()
+                .bg(cx.theme().colors.sunken)
+                .child(
+                    Switch::new("conn-read-only", app.conn_read_only)
+                        .label(ch("只读保护：禁止向该集群生产消息、导入或新建 Topic", "Read-Only Guard: block producing, importing and topic creation"))
+                        .on_change(move |on, _, cx| {
+                            v_ro.update(cx, |v, cx| { v.conn_read_only = on; cx.notify(); });
+                        }),
+                ),
         )
-        .children(app.conn_ssl.then(|| labeled_field(tr("CA 证书路径（可选，留空使用系统信任库）"), Input::new(&app.conn_ssl_ca), cx)))
-        .child(labeled_field(tr("SASL 认证机制"), sasl_select, cx));
+        .child(div().flex().child(sec_btn));
 
-    if !app.conn_sasl_mech.is_empty() {
+    if app.conn_sec_open {
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().colors.border)
+            .child(Switch::new("conn-ssl-switch", app.conn_ssl).label(tr("启用 SSL/TLS 加密")).on_change(move |on, _, cx| {
+                v_ssl.update(cx, |v, cx| {
+                    v.conn_ssl = on;
+                    cx.notify();
+                });
+            }))
+            .child(labeled_field(tr("SASL 认证机制"), sasl_select, cx));
+
+        if app.conn_ssl {
+            sec = sec.child(
+                Switch::new("conn-ssl-verify", app.conn_verify_cert).label(tr("校验服务端证书（自签证书可关闭）")).on_change(move |on, _, cx| {
+                    v_verify.update(cx, |v, cx| { v.conn_verify_cert = on; cx.notify(); });
+                }),
+            );
+            if app.conn_verify_cert {
+                sec = sec.child(labeled_field(tr("CA 证书路径（可选，留空使用系统信任库）"), Input::new(&app.conn_ssl_ca), cx));
+            }
+        }
+
+        if !app.conn_sasl_mech.is_empty() {
+            sec = sec.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(div().flex_1().child(labeled_field(tr("SASL 用户名"), Input::new(&app.conn_sasl_user), cx)))
+                    .child(div().flex_1().child(labeled_field(tr("SASL 密码（DPAPI 加密存储）"), Input::new(&app.conn_sasl_pass), cx))),
+            );
+        }
+        fields = fields.child(sec);
+    }
+
+    fields = fields.child(div().flex().child(adv_btn));
+    if app.show_conn_advanced {
         fields = fields.child(
             div()
                 .flex()
+                .flex_col()
                 .gap_3()
-                .child(div().flex_1().child(labeled_field(tr("SASL 用户名"), Input::new(&app.conn_sasl_user), cx)))
-                .child(div().flex_1().child(labeled_field(tr("SASL 密码（DPAPI 加密存储）"), Input::new(&app.conn_sasl_pass), cx))),
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().colors.border)
+                .child(labeled_field(tr("Client ID"), Input::new(&app.conn_client_id), cx))
+                .child(labeled_field(tr("备注说明"), Input::new(&app.conn_description), cx))
+                .child(labeled_field("自定义 librdkafka 参数（每行 key=value）", Input::new(&app.conn_props), cx)),
         );
     }
 
-    fields = fields
-        .child(labeled_field(tr("备注说明"), Input::new(&app.conn_description), cx))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(muted_hint(tr("高级 librdkafka 配置（可选）"), cx))
-                .child(Switch::new("conn-adv-toggle", app.show_conn_advanced).on_change(move |on, _, cx| {
-                    v_adv.update(cx, |v, cx| {
-                        v.show_conn_advanced = on;
-                        cx.notify();
-                    });
-                })),
-        )
-        .children(app.show_conn_advanced.then(|| labeled_field("每行一条 key=value，支持任意 librdkafka 参数（会覆盖默认配置）", Input::new(&app.conn_props), cx)));
-
     fields
 }
-

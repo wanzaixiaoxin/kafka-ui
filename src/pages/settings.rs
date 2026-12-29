@@ -1,3 +1,4 @@
+use crate::i18n::{ch, tr};
 use ely_core::buttons::Button;
 use ely_core::forms::{Choice, Input, Select};
 use ely_core::primitives::Severity;
@@ -5,7 +6,6 @@ use ely_core::theme::{Mode, Theme};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::KafkaApp;
-use crate::i18n::{ch, tr};
 use crate::pages::topic_detail::read_text;
 use crate::ui_helpers::{labeled_field, muted_hint, section_card};
 use super::{page_scroll, page_title};
@@ -91,9 +91,9 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             .items_center()
             .justify_between()
             .child(page_title(ch("偏好设置", "Preferences")))
-            .child(Button::new("settings-back", ch("返回集群概览", "Back to Dashboard")).on_click({
+            .child(Button::new("settings-back", ch("← 返回", "← Back")).on_click({
                 let v = view.clone();
-                move |_, _, cx| v.update(cx, |v, cx| { v.page = crate::app::Page::Dashboard; cx.notify(); })
+                move |_, _, cx| v.update(cx, |v, cx| { v.go_back(cx); })
             })),
     );
     root = root.child(section_card(ch("外观与语言", "Appearance & Language"), appearance, cx));

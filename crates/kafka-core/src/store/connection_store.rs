@@ -28,6 +28,8 @@ pub struct ConnectionRecord {
     #[serde(default)]
     pub verify_certificate: Option<bool>,
     #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
     pub properties: BTreeMap<String, String>,
 }
 

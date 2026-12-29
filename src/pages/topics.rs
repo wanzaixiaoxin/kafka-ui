@@ -1,8 +1,8 @@
-use crate::i18n::tr;
+use crate::i18n::{ch, tr};
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::{Input, Switch};
-use ely_core::primitives::IconName;
+use ely_core::primitives::{IconName, Severity};
 use ely_core::tables::Table;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
@@ -46,6 +46,10 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 .icon(IconName::Plus)
                 .primary()
                 .on_click(move |_, _, cx| {
+                    if v_new.read(cx).is_active_read_only() {
+                        v_new.update(cx, |v, cx| v.toast(cx, ch("当前连接处于只读保护，无法新建 Topic", "Read-only guard blocks topic creation"), Severity::Warning));
+                        return;
+                    }
                     v_new.update(cx, |v, cx| {
                         v.set_input(&v.new_topic_name, "", cx);
                         v.set_input(&v.new_topic_config, "", cx);
@@ -82,12 +86,10 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         let name = t.topic.clone();
         let name_produce = t.topic.clone();
         let name_consume = t.topic.clone();
-        let name_del = t.topic.clone();
 
         let v_detail = view.clone();
         let v_prod = view.clone();
         let v_cons = view.clone();
-        let v_del = view.clone();
 
         table = table.row([
             div().font_weight(gpui::FontWeight::MEDIUM).child(short_text(&name, 40)).into_any_element(),
@@ -105,12 +107,6 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 }))
                 .child(Button::new(format!("t-cons-{i}"), tr("消费")).variant(ButtonVariant::Link).on_click(move |_, _, cx| {
                     v_cons.update(cx, |v, cx| v.go_consume(&name_consume, cx));
-                }))
-                .child(Button::new(format!("t-del-{i}"), tr("删除")).variant(ButtonVariant::Danger).on_click(move |_, _, cx| {
-                    v_del.update(cx, |v, cx| {
-                        v.modal = ModalState::ConfirmDeleteTopic(name_del.clone());
-                        cx.notify();
-                    });
                 }))
                 .into_any_element(),
         ]);

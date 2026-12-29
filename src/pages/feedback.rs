@@ -1,3 +1,4 @@
+use crate::i18n::{ch, tr};
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::forms::{Choice, Input, Select, Switch};
 use ely_core::primitives::{IconName, Severity};
@@ -9,7 +10,6 @@ use crate::feedback::{
     DEFAULT_GITHUB_REPO, build_issue_markdown, build_new_issue_url, collect_logs,
     save_log_report, submit_github_issue,
 };
-use crate::i18n::{ch, tr};
 use crate::pages::topic_detail::{read_text};
 use crate::ui_helpers::{labeled_field, muted_hint, section_card, short_text};
 use super::{page_scroll, page_title};

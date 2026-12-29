@@ -70,11 +70,7 @@ pub enum ModalState {
     ConnectionForm,
     Alert { title: String, message: String, severity: Severity },
     CreateTopic,
-    ConfirmDeleteTopic(String),
     ConfirmDeleteConnection(String),
-    ConfirmDeleteGroup(String),
-    ConfirmDeleteRecords { topic: String, partition: Option<i32>, offset: Option<i64>, label: String },
-    ConfirmResetGroup { group_id: String, summary: String, mode: String, topic: Option<String>, offset: Option<i64>, ts_ms: Option<i64> },
     MessageDetail(ConsumedMessage),
     Licenses,
     AboutProduct,
@@ -87,6 +83,15 @@ pub struct KafkaApp {
     pub(crate) root_focus: FocusHandle,
     pub(crate) toaster: Entity<Toaster>,
     pub(crate) page: Page,
+    pub(crate) return_page: Option<Page>,
+    pub(crate) topic_detail_tab: String,
+    pub(crate) group_detail_tab: String,
+    pub(crate) conn_read_only: bool,
+    pub(crate) conn_sec_open: bool,
+    pub(crate) prod_adv_open: bool,
+    pub(crate) td_adv_filter_open: bool,
+    pub(crate) cons_adv_open: bool,
+    pub(crate) td_part_sel: String,
     pub(crate) modal: ModalState,
     pub(crate) about_open: bool,
     pub(crate) notice: Option<(bool, String)>,
@@ -130,14 +135,8 @@ pub struct KafkaApp {
     pub(crate) topic_detail: Option<TopicDetail>,
     pub(crate) topic_offsets: Vec<PartitionOffset>,
     pub(crate) topic_configs: Vec<ConfigEntryInfo>,
-    pub(crate) td_new_partitions: Entity<TextInput>,
-    pub(crate) td_cfg_key: Entity<TextInput>,
-    pub(crate) td_cfg_val: Entity<TextInput>,
     pub(crate) td_cfg_search: Entity<TextInput>,
     pub(crate) td_cfg_search_text: String,
-    pub(crate) td_del_partition: Entity<TextInput>,
-    pub(crate) td_del_offset: Entity<TextInput>,
-    pub(crate) td_fetch_partition: Entity<TextInput>,
     pub(crate) td_fetch_offset: Entity<TextInput>,
     pub(crate) td_fetch_end: Entity<TextInput>,
     pub(crate) td_fetch_limit: Entity<TextInput>,
@@ -163,7 +162,6 @@ pub struct KafkaApp {
 
     pub(crate) cons_topic: Entity<TextInput>,
     pub(crate) cons_partition: Entity<TextInput>,
-    pub(crate) cons_group: Entity<TextInput>,
     pub(crate) cons_offset: Entity<TextInput>,
     pub(crate) cons_start_mode: String,
     pub(crate) cons_read_committed: bool,
@@ -174,10 +172,6 @@ pub struct KafkaApp {
 
     pub(crate) group_detail: Option<ConsumerGroupDetail>,
     pub(crate) gd_topic_filter: Entity<TextInput>,
-    pub(crate) gd_reset_topic: Entity<TextInput>,
-    pub(crate) gd_reset_mode: String,
-    pub(crate) gd_reset_offset: Entity<TextInput>,
-    pub(crate) gd_reset_ts: Entity<TextInput>,
 
     pub(crate) ex_topic: Entity<TextInput>,
     pub(crate) ex_partition: Entity<TextInput>,
@@ -240,7 +234,7 @@ impl KafkaApp {
         let refresh_text = settings.auto_refresh_interval.to_string();
 
         let topic_search = make_input(window, cx, tr("搜索 Topic 名称…"), None);
-        let group_search = make_input(window, cx, "搜索 Group ID…", None);
+        let group_search = make_input(window, cx, tr("搜索 Group ID…"), None);
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe(&topic_search, |this, input, _evt: &InputEvent, cx| {
             this.topic_search_text = input.read(cx).text().to_string();
@@ -271,7 +265,16 @@ impl KafkaApp {
             core: core.clone(),
             root_focus: root_focus.clone(),
             toaster: cx.new(|_| Toaster::default()),
-            page: Page::Connections,
+            page: Page::Dashboard,
+            return_page: None,
+            topic_detail_tab: "messages".to_string(),
+            group_detail_tab: "offsets".to_string(),
+            conn_read_only: false,
+            conn_sec_open: false,
+            prod_adv_open: false,
+            td_adv_filter_open: false,
+            cons_adv_open: false,
+            td_part_sel: "all".to_string(),
             modal: ModalState::None,
             about_open: false,
             notice: None,
@@ -326,14 +329,8 @@ impl KafkaApp {
             topic_detail: None,
             topic_offsets: Vec::new(),
             topic_configs: Vec::new(),
-            td_new_partitions: make_input(window, cx, "新的分区总数", None),
-            td_cfg_key: make_input(window, cx, "配置名，如 retention.ms", None),
-            td_cfg_val: make_input(window, cx, tr("配置值，如 604800000"), None),
             td_cfg_search,
             td_cfg_search_text: String::new(),
-            td_del_partition: make_input(window, cx, "分区号（留空=全部）", None),
-            td_del_offset: make_input(window, cx, "删除小于此 Offset 的消息（留空=清空全部）", None),
-            td_fetch_partition: make_input(window, cx, "分区（留空=全部）", None),
             td_fetch_offset: make_input(window, cx, "起始 Offset（可选）", None),
             td_fetch_end: make_input(window, cx, "结束 Offset（可选）", None),
             td_fetch_limit: {
@@ -354,16 +351,15 @@ impl KafkaApp {
             prod_key: make_input(window, cx, "可选消息 Key", None),
             prod_partition: make_input(window, cx, "可选分区号（不填自动分区）", None),
             prod_headers: make_input(window, cx, "可选消息头，每行 key=value", Some((2, 5))),
-            prod_value: cx.new(|cx| TextInput::new(window, cx).multi_line(8, 20).placeholder("消息内容（支持 JSON 语法高亮）").highlighter(json_highlights)),
+            prod_value: cx.new(|cx| TextInput::new(window, cx).multi_line(8, 20).placeholder(tr("消息内容（支持 JSON 语法高亮）")).highlighter(json_highlights)),
             prod_compression: "default".to_string(),
             prod_batch: false,
             prod_b64: false,
             prod_sending: false,
             prod_results: Vec::new(),
 
-            cons_topic: make_input(window, cx, "要消费的 Topic", None),
+            cons_topic: make_input(window, cx, tr("要消费的 Topic"), None),
             cons_partition: make_input(window, cx, "可选分区号（默认全部分区）", None),
-            cons_group: make_input(window, cx, "可选 group.id（仅记录标识，不自动提交）", None),
             cons_offset: make_input(window, cx, "起始 Offset 数值", None),
             cons_start_mode: "latest".to_string(),
             cons_read_committed: false,
@@ -374,10 +370,6 @@ impl KafkaApp {
 
             group_detail: None,
             gd_topic_filter: make_input(window, cx, "Topic 过滤关键词（缩小 Lag 查询范围，可选）", None),
-            gd_reset_topic: make_input(window, cx, "限定重置的 Topic（强烈建议指定，留空按已提交分区）", None),
-            gd_reset_mode: "earliest".to_string(),
-            gd_reset_offset: make_input(window, cx, "目标 Offset 数值", None),
-            gd_reset_ts: make_input(window, cx, "时间戳 ms 或 2026-01-01 12:00:00", None),
 
             ex_topic: make_input(window, cx, tr("导出 Topic"), None),
             ex_partition: make_input(window, cx, "可选分区号", None),
@@ -478,32 +470,6 @@ impl KafkaApp {
 
         window.focus(&app.root_focus, cx);
         app.reload_connections_and_topics(cx);
-
-        // Optional initial view override (e.g. for launch shortcuts / automated checks)
-        let mut app = app;
-        if let Ok(view) = std::env::var("KAFKA_CLIENT_INITIAL_PAGE") {
-            app.page = match view.as_str() {
-                "dashboard" => Page::Dashboard,
-                "topics" => Page::Topics,
-                "producer" => Page::Producer,
-                "consumer" => Page::Consumer,
-                "groups" => Page::Groups,
-                "import_export" => Page::ImportExport,
-                "settings" => Page::Settings,
-                "logs" => Page::Logs,
-                "feedback" => Page::Feedback,
-                _ => app.page.clone(),
-            };
-        }
-        if let Ok(m) = std::env::var("KAFKA_CLIENT_INITIAL_MODAL") {
-            app.modal = match m.as_str() {
-                "about" => ModalState::AboutProduct,
-                "licenses" => ModalState::Licenses,
-                "connection_form" => ModalState::ConnectionForm,
-                "create_topic" => ModalState::CreateTopic,
-                _ => app.modal.clone(),
-            };
-        }
 
         app
     }
@@ -652,6 +618,9 @@ impl KafkaApp {
     }
 
     pub(crate) fn open_topic_detail(&mut self, topic: &str, cx: &mut Context<Self>) {
+        self.about_open = false;
+        self.topic_detail_tab = "messages".to_string();
+        self.td_part_sel = "all".to_string();
         let t = topic.to_string();
         self.page = Page::TopicDetail(t.clone());
         self.topic_detail = None;
@@ -675,19 +644,9 @@ impl KafkaApp {
         });
     }
 
-    pub(crate) fn reload_topic_configs(&self, topic: &str, cx: &mut Context<Self>) {
-        let core = self.core.clone();
-        let t = topic.to_string();
-        self.spawn_bg(cx, async move { core.topic_configs(&t).await }, |view, res, cx| {
-            match res {
-                Ok(c) => view.topic_configs = c,
-                Err(e) => view.toast(cx, e, Severity::Danger),
-            }
-            cx.notify();
-        });
-    }
-
     pub(crate) fn open_group_detail(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        self.about_open = false;
+        self.group_detail_tab = "offsets".to_string();
         let gid = group_id.to_string();
         self.page = Page::GroupDetail(gid.clone());
         self.group_detail = None;
@@ -724,6 +683,18 @@ impl KafkaApp {
             }
             cx.notify();
         });
+    }
+
+    pub(crate) fn is_active_read_only(&self) -> bool {
+        self.active_conn_id.as_ref().and_then(|id| {
+            self.connections.iter().find(|c| &c.id == id).map(|c| c.read_only)
+        }).unwrap_or(false)
+    }
+
+    pub(crate) fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.about_open = false;
+        self.page = self.return_page.clone().unwrap_or(Page::Dashboard);
+        cx.notify();
     }
 
     pub(crate) fn go_produce(&mut self, topic: &str, cx: &mut Context<Self>) {
@@ -896,23 +867,26 @@ impl KafkaApp {
             .bg(colors.overlay)
             .shadow_md()
             .occlude()
-            .child(item_btn("menu-about-product", ch("关于产品", "About Kafka Client").to_string(), IconName::Info, Box::new(|v, _cx| {
-                v.modal = ModalState::AboutProduct;
-            })))
-            .child(item_btn("menu-preferences", ch("偏好设置", "Preferences").to_string(), IconName::Settings, Box::new(|v, _cx| {
-                v.page = Page::Settings;
-            })))
             .child(item_btn("menu-runtime-logs", logs_label, IconName::Bug, Box::new(|v, _cx| {
+                v.return_page = Some(v.page.clone());
                 v.page = Page::Logs;
                 v.logs = v.core.log_service.get_logs();
                 v.error_badge_count = 0;
             })))
             .child(item_btn("menu-feedback", tr("意见反馈").to_string(), IconName::MessageSquare, Box::new(|v, _cx| {
+                v.return_page = Some(v.page.clone());
                 v.page = Page::Feedback;
+            })))
+            .child(item_btn("menu-preferences", ch("偏好设置", "Preferences").to_string(), IconName::Settings, Box::new(|v, _cx| {
+                v.return_page = Some(v.page.clone());
+                v.page = Page::Settings;
             })))
             .child(div().h(px(1.0)).w_full().bg(colors.border))
             .child(item_btn("menu-licenses", ch("开源许可声明", "Open Source Licenses").to_string(), IconName::FileJson, Box::new(|v, _cx| {
                 v.modal = ModalState::Licenses;
+            })))
+            .child(item_btn("menu-about-product", ch("关于产品", "About Kafka Client").to_string(), IconName::Info, Box::new(|v, _cx| {
+                v.modal = ModalState::AboutProduct;
             })));
 
         let about_dropdown = div()
@@ -964,7 +938,10 @@ impl KafkaApp {
                     .child(match active_name {
                         Some(name) => Badge::new(format!("{}: {}", ch("已连接", "Connected"), short_text(&name, 24))).tone(Tone::Success).dot().into_any_element(),
                         None => Badge::new(tr("未激活连接")).tone(Tone::Neutral).dot().into_any_element(),
-                    }),
+                    })
+                    .children(if self.is_active_read_only() {
+                        Some(Badge::new(ch("只读保护", "Read-Only")).tone(Tone::Warning))
+                    } else { None }),
             )
             .child(
                 div()
@@ -1000,20 +977,33 @@ impl KafkaApp {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(188.0))
+            .w(px(184.0))
             .h_full()
-            .gap_1()
             .p_2()
             .border_r_1()
             .border_color(colors.border)
             .bg(colors.surface)
-            .child(self.nav_button("dashboard", IconName::Activity, tr("集群概览"), cx))
-            .child(self.nav_button("connections", IconName::Database, tr("连接管理"), cx))
-            .child(self.nav_button("topics", IconName::Layers, tr("Topic 管理"), cx))
-            .child(self.nav_button("producer", IconName::Send, tr("消息生产"), cx))
-            .child(self.nav_button("consumer", IconName::Play, tr("实时消费"), cx))
-            .child(self.nav_button("groups", IconName::Users, tr("消费者组"), cx))
-            .child(self.nav_button("import_export", IconName::Download, tr("导入导出"), cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.nav_button("dashboard", IconName::Activity, tr("集群概览"), cx))
+                    .child(self.nav_button("topics", IconName::Layers, tr("Topic 管理"), cx))
+                    .child(self.nav_button("producer", IconName::Send, tr("消息生产"), cx))
+                    .child(self.nav_button("consumer", IconName::Play, tr("实时消费"), cx))
+                    .child(self.nav_button("groups", IconName::Users, tr("消费者组"), cx)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().px_2().py_1().text_size(px(11.0)).text_color(colors.fg_subtle).child(ch("连接与工具", "Connection & Tools")))
+                    .child(self.nav_button("import_export", IconName::Download, ch("消息导入导出", "Import & Export"), cx))
+                    .child(self.nav_button("connections", IconName::Database, tr("连接管理"), cx)),
+            )
     }
 
     fn render_notice_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {

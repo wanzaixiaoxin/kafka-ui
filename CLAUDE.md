@@ -48,10 +48,10 @@ GPUI UI（src/，单线程主线程渲染）           kafka-core（crates/kafka
 | `service.rs` | `KafkaCore` 门面：激活连接管理、Admin/Producer 池获取、全部异步业务方法 |
 | `kafka/connection_manager.rs` | `ClientConfig` 构建（SSL/SASL/证书/自定义 properties 覆盖）、Admin/Producer 缓存池 |
 | `kafka/cluster_service.rs` | 集群概览（Broker、Leader 分布、欠复制/离线分区统计） |
-| `kafka/topic_service.rs` | Topic CRUD（创建带 config、删除、扩分区）、`describe_configs`/`alter_configs`（保留未改配置合并写回）、`delete_records` 数据清理 |
+| `kafka/topic_service.rs` | Topic 列表/详情/水位/新建、`describe_configs` 只读配置查询 |
 | `kafka/producer_service.rs` | 消息发送（支持 Base64 二进制 key/value、Headers） |
 | `kafka/consumer_service.rs` | 实时消费（每会话独立 StreamConsumer + assign/seek，停止即释放）与批量 `fetch_messages`（过滤/时间戳/事务隔离/Base64 容错） |
-| `kafka/group_service.rs` | 组列表/详情（`committed_offsets` 免 assign 查询 + 分批并发水位计算 Lag）、`delete_groups`、`reset_group_offsets`（未加入组直接 `rd_kafka_commit` 写 Offset） |
+| `kafka/group_service.rs` | 组列表/详情（`committed_offsets` 免 assign 查询 + 分批并发水位计算 Lag，只读） |
 | `kafka/import_export_service.rs` | JSONL/CSV 导入导出与取消标志 |
 | `logging/log_service.rs` | `tracing_subscriber` Layer，把后端日志接入内存环形缓冲和 `CoreEvent::Log` |
 
@@ -59,8 +59,8 @@ GPUI UI（src/，单线程主线程渲染）           kafka-core（crates/kafka
 
 - 持久化路径：`%APPDATA%\kafka-client\data.json`（首次启动自动从旧 `%APPDATA%\com.kafka-client.app\data.json` 复制迁移）。
 - SASL 密码仅在落盘时加密（`ENC1:<base64>`，DPAPI），内存中为明文。
-- `alter_configs` 在 rdkafka 中会把未包含项重置为默认，因此修改配置前必须先 `describe_configs` 合并未修改的非默认配置再整体提交（`topic_service::alter_config` 已处理）。
-- 重置组 Offset 要求组内无活跃成员（前置检查），且只针对指定 Topic 由 UI 强制填写，避免误重置全集群。
+- 数据安全边界：面向开发/测试/运维日常排障，工具对已有资源只做读取与消息浏览；写入仅保留「新建独立 Topic」和「追加生产消息/导入」。连接可设置 `read_only: bool`（UI 表单开关，头部显示「只读保护」徽标），后端 `KafkaCore::ensure_writable` 强制拦截一切写入入口（不能只靠前端按钮禁用）。
+- 交互约定：Topic 详情用 `topic_detail_tab`（默认 `messages`）二级 Tab 切换消息/分区/只读配置；组详情用 `group_detail_tab`（默认 `offsets`）；从「关于」菜单进入 Logs/Feedback/Settings 前记录 `return_page`，页面「← 返回」调用 `go_back` 回到来源页。
 
 ## 已知边界
 

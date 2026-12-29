@@ -257,6 +257,12 @@ pub fn tr(s: &'static str) -> &'static str {
         "新功能建议" => "Feature Request",
         "使用咨询 / 其他" => "Question / Other",
         "Bug 缺陷反馈" => "Bug Report",
+        "返回" => "Back",
+        "只读保护" => "Read-Only",
+        "消息浏览" => "Messages",
+        "搜索 Group ID…" => "Search Group ID...",
+        "要消费的 Topic" => "Topic to consume",
+        "消息内容（支持 JSON 语法高亮）" => "Message value (JSON highlighted)",
         _ => s,
     }
 }

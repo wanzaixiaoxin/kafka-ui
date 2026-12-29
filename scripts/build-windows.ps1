@@ -50,7 +50,7 @@ if (Test-Path $vswhere) {
         $redistDir = Join-Path $vsInstall "VC\Redist\MSVC"
         if (Test-Path $redistDir) {
             $cand = Get-ChildItem -Path $redistDir -Recurse -Filter "vcruntime140.dll" -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -notmatch "onecore" -and $_.FullName -match "\x64\Microsoft\.VC" } |
+                Where-Object { $_.FullName -notlike '*onecore*' -and $_.FullName -like '*x64*Microsoft.VC*' } |
                 Sort-Object FullName -Descending | Select-Object -First 1
             if ($cand) { $vcDll = $cand.FullName }
         }

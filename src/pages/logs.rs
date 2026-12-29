@@ -1,3 +1,4 @@
+use crate::i18n::ch;
 use ely_core::buttons::Button;
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::{Choice, Input, Select};
@@ -7,7 +8,6 @@ use ely_core::theme::ActiveTheme;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::KafkaApp;
-use crate::i18n::ch;
 use crate::ui_helpers::{fmt_ts, labeled_field, muted_hint, section_card, short_text};
 use super::{page_scroll, page_title};
 
@@ -146,9 +146,9 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             .items_center()
             .justify_between()
             .child(page_title(ch("运行日志", "Runtime Logs")).child(muted_hint(ch("实时展示应用运行与业务操作日志，可用于排查问题或附加到反馈报告", "Live application and operation logs for troubleshooting and feedback reports"), cx)))
-            .child(Button::new("logs-back-home", ch("返回集群概览", "Back to Dashboard")).on_click({
+            .child(Button::new("logs-back-home", ch("← 返回", "← Back")).on_click({
                 let v = view.clone();
-                move |_, _, cx| v.update(cx, |v, cx| { v.page = crate::app::Page::Dashboard; cx.notify(); })
+                move |_, _, cx| v.update(cx, |v, cx| { v.go_back(cx); })
             })),
     );
     root = root.child(stats);
