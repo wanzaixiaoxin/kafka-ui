@@ -346,11 +346,137 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
             )
         }
 
+        ModalState::Update => {
+            let view_close = cx.entity();
+            let view = cx.entity();
+            let colors = cx.theme().colors.clone();
+            let info = app.upd_info.clone();
+            let cur_ver = env!("CARGO_PKG_VERSION");
+
+            let ver_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(Badge::new(format!("{} v{cur_ver}", ch("当前版本", "Current"))).tone(Tone::Neutral))
+                .children(info.as_ref().map(|i| Badge::new(format!("{} v{}", ch("最新版本", "Latest"), i.version)).tone(if app.upd_has_new_version() { Tone::Accent } else { Tone::Success })));
+
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(ver_row)
+                .child(div().text_size(px(13.0)).text_color(colors.fg).child(app.upd_message.clone()));
+
+            if app.upd_downloading {
+                let done = app.upd_downloaded.load(std::sync::atomic::Ordering::Relaxed);
+                let total = app.upd_expected.load(std::sync::atomic::Ordering::Relaxed);
+                let ratio = if total > 0 { (done as f64 / total as f64).min(1.0) } else { 0.0 };
+                let mb = |b: u64| b as f64 / 1024.0 / 1024.0;
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(div().h(px(8.0)).w_full().rounded_full().bg(colors.sunken).child(div().h_full().w(if ratio > 0.0 { px((600.0 * ratio as f32).min(600.0)) } else { px(0.0) }).rounded_full().bg(colors.accent)))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(colors.fg_muted)
+                                .child(if total > 0 { format!("{:.1} MB / {:.1} MB ({:.0}%)", mb(done), mb(total), ratio * 100.0) } else { format!("{:.1} MB", mb(done)) }),
+                        ),
+                );
+            }
+
+            if let Some(ref inf) = info {
+                if app.upd_has_new_version() && !inf.body.trim().is_empty() {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).child(ch("更新说明", "Release Notes")))
+                            .child(
+                                ScrollArea::new("upd-notes-scroll")
+                                    .vertical()
+                                    .track_scroll(&app.upd_notes_scroll)
+                                    .w_full()
+                                    .h(px(190.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .p_2()
+                                            .text_size(px(12.0))
+                                            .text_color(colors.fg_muted)
+                                            .child(inf.body.clone()),
+                                    ),
+                            ),
+                    );
+                }
+            }
+
+            if app.upd_staged_dir.is_some() && !app.upd_downloading {
+                body = body.child(muted_line(ch("提示：点击「重启并更新」后，本窗口会自动关闭，替换完成后在 2~5 秒内自动重新打开新版本。", "After clicking Restart & Update, this window closes, files are replaced, and the new version reopens in 2-5 seconds."), &colors.fg_muted));
+            }
+
+            let mut dlg = Dialog::new("update-dialog", ch("版本更新", "Software Update"), move |_, cx| {
+                close_modal(&view_close, cx);
+            })
+            .width(px(680.0))
+            .height(px(560.0))
+            .close_button(true)
+            .child(body);
+
+            if app.upd_downloading {
+                let v_cancel = view.clone();
+                dlg = dlg.action(move |_close| {
+                    Button::new("upd-cancel-dl", ch("取消下载", "Cancel Download")).on_click(move |_, _, cx| {
+                        v_cancel.update(cx, |v, cx| v.cancel_update_download(cx));
+                    })
+                });
+            } else if app.upd_staged_dir.is_some() {
+                let v_apply = view.clone();
+                dlg = dlg.action(move |_close| {
+                    Button::new("upd-apply-btn", ch("重启并更新", "Restart & Update")).primary().on_click(move |_, _, cx| {
+                        v_apply.update(cx, |v, cx| v.apply_staged_update_and_restart(cx));
+                    })
+                });
+            } else if app.upd_has_new_version() {
+                let v_page = view.clone();
+                dlg = dlg.action(move |_close| {
+                    Button::new("upd-browser-btn", ch("浏览器下载", "Browser Download")).on_click(move |_, _, cx| {
+                        v_page.read(cx).open_release_page();
+                    })
+                });
+                let v_dl = view.clone();
+                dlg = dlg.action(move |_close| {
+                    Button::new("upd-download-btn", ch("下载并更新", "Download & Update")).primary().on_click(move |_, _, cx| {
+                        v_dl.update(cx, |v, cx| v.start_update_download(cx));
+                    })
+                });
+            } else {
+                let v_recheck = view.clone();
+                dlg = dlg.action(move |_close| {
+                    Button::new("upd-recheck-btn", ch("重新检查", "Check Again")).on_click(move |_, _, cx| {
+                        v_recheck.update(cx, |v, cx| v.check_for_update(true, cx));
+                    })
+                });
+            }
+
+            dlg = dlg.action(move |close| {
+                Button::new("upd-close-btn", ch("关闭", "Close")).on_click(move |_, window, cx| close(window, cx))
+            });
+
+            Some(dlg.into_any_element())
+        }
+
         ModalState::AboutProduct => {
             let view_close = cx.entity();
             let view_close_btn = cx.entity();
             let view_open_dir = cx.entity();
             let view_to_lic = cx.entity();
+            let view_to_lic_first = view_to_lic.clone();
             let data_dir_str = app.core.data_dir.to_string_lossy().to_string();
 
             let body = div()
@@ -373,10 +499,19 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                         .justify_end()
                         .gap_2()
                         .child(Button::new("about-lic-btn", ch("开源许可声明", "Licenses")).on_click(move |_, _, cx| {
-                            view_to_lic.update(cx, |v, cx| {
+                            view_to_lic_first.update(cx, |v, cx| {
                                 v.modal = ModalState::Licenses;
                                 cx.notify();
                             });
+                        }))
+                        .child(Button::new("about-check-upd-btn", ch("检查更新", "Check Updates")).on_click({
+                            let v_upd = view_to_lic.clone();
+                            move |_, _, cx| {
+                                v_upd.update(cx, |v, cx| {
+                                    v.modal = ModalState::Update;
+                                    v.check_for_update(true, cx);
+                                });
+                            }
                         }))
                         .child(Button::new("about-dir-btn", ch("打开数据目录", "Open Data Folder")).on_click(move |_, _, cx| {
                             let dir = view_open_dir.read(cx).core.data_dir.clone();

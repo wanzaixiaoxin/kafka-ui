@@ -7,10 +7,16 @@ use serde::{Deserialize, Serialize};
 pub struct AppSettings {
     pub theme: String,
     pub language: String,
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
 }
 
 fn default_language() -> String {
     "zh-CN".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -18,6 +24,7 @@ impl Default for AppSettings {
         Self {
             theme: "light".to_string(),
             language: default_language(),
+            auto_check_update: default_true(),
         }
     }
 }

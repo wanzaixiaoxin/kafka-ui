@@ -49,9 +49,10 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 ## 导航与渐进披露约定
 
 - **一级菜单（侧边栏）**：上方核心 3 项（集群概览、Topic 管理、消费者组）；底部「连接与工具」次要组（消息导出、集群运维 `Page::Ops`、连接管理）。默认页为 `Page::Dashboard`。
-- **顶部单条工具栏（`render_topbar`，高 42px）**：合并系统标题栏下方所有导航——左侧直接放集群页签（`cluster-tabs-strip`，当前页签高亮即代表当前集群，不另加重复连接徽章与重复产品名），右侧为「打开集群」下拉（`conn_menu_open`，含已保存连接列表与「连接管理…」）→ 只读保护徽标（按需）→ 主题切换 → 「关于」下拉（`about_open`）。两个下拉互斥开关（开一个时关另一个），用受控布尔状态 + `gpui::deferred` 顶层浮层实现，不遮挡子项误触。关于菜单顺序：运行日志（带未读 Error 计数）→ 意见反馈 → 偏好设置 → 分隔线 → 开源许可声明 → 关于产品。
+- **顶部单条工具栏（`render_topbar`，高 42px）**：合并系统标题栏下方所有导航——左侧直接放集群页签（`cluster-tabs-strip`，当前页签高亮即代表当前集群，不另加重复连接徽章与重复产品名），右侧为「打开集群」下拉（`conn_menu_open`，含已保存连接列表与「连接管理…」）→ 只读保护徽标（按需）→ 主题切换 → 「关于」下拉（`about_open`）。两个下拉互斥开关（开一个时关另一个），用受控布尔状态 + `gpui::deferred` 顶层浮层实现，不遮挡子项误触。关于菜单顺序：检查更新（有新版本时高亮）→ 运行日志（带未读 Error 计数）→ 意见反馈 → 偏好设置 → 分隔线 → 开源许可声明 → 关于产品。
 - **二级 Tab**：Topic 详情用 `topic_detail_tab`（默认 `messages`：消息浏览 / `partitions`：分区与 Offset / `configs`：只读配置）；消费者组详情用 `group_detail_tab`（默认 `offsets`：Offset & Lag / `members`：组成员）；集群运维用 `ops_tab`（默认 `brokers` / `acl` / `access`）。
 - **折叠面板**：Topic 消息浏览的高级筛选由 `td_adv_filter_open` 控制；连接表单的安全认证与高级选项分别由 `conn_sec_open` 与 `show_conn_advanced` 控制。
+- **版本升级（`src/updater.rs`）**：查询 `releases/latest` 用 `ureq`（`native-certs` + `proxy-from-env` feature 必须保留，否则内网/系统证书环境下 rustls 报 `UnknownIssuer`）；下载与解压均在 `spawn_bg`/`spawn_blocking` 非 UI 线程完成，更新替换脚本一律通过 `Command` + `CREATE_NO_WINDOW`（Windows `0x08000000`）隐藏执行，绝不弹 cmd/PowerShell 窗口。`ModalState::Update` 弹窗从 `app.upd_*` 字段读取状态。
 - **返回来源**：从「关于」菜单进入 Logs/Feedback/Settings 前记录 `return_page`，「← 返回」调用 `go_back` 回到来源页。
 
 ### 核心模块（crates/kafka-core/src/）

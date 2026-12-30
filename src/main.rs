@@ -6,6 +6,7 @@ mod feedback;
 mod i18n;
 mod licenses;
 mod pages;
+mod updater;
 mod ui_helpers;
 
 use std::sync::Arc;

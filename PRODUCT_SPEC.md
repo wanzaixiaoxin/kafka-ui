@@ -106,7 +106,13 @@ Kafka Client 是一款面向**开发、测试、运维**人员的轻量级 Kafka
 
 ### 3.7 设置、日志与意见反馈（收纳于「关于」二级菜单）
 
-- **偏好设置**：浅色 / 深色主题与简体中文 / English 语言切换（均即时生效并自动持久化）。
+- **偏好设置**：浅色 / 深色主题与简体中文 / English 语言切换（均即时生效并自动持久化），以及「版本与更新」卡片（当前版本展示、启动时自动检查开关、立即检查按钮）。
+- **版本升级**（`src/updater.rs`）：
+  - 「关于」下拉顶部提供「检查更新」（有新版时高亮提示「有新版本可用」），「关于产品」弹窗也提供入口；弹窗类型为 `ModalState::Update`。
+  - 通过 GitHub REST `releases/latest`（HTTPS，`ureq` 启用 `native-certs` 系统根证书与 `proxy-from-env` 环境代理支持）获取最新正式版信息并比较 `(major, minor, patch)` 版本元组；启动后延迟 3 秒静默检查一次（可由 `AppSettings.auto_check_update` 关闭）。
+  - 下载在独立线程流式写入 `.zip.part` 临时文件，支持进度百分比与取消，完成后原子重命名并交给后台 PowerShell `Expand-Archive` 解压校验 `kafka-client.exe` 存在性；此阶段失败不影响当前运行程序。
+  - 校验通过后用户点击「重启并更新」：生成带 UTF-8 BOM 的替换脚本并以隐藏窗口独立 PowerShell 进程执行（`CREATE_NO_WINDOW`），脚本等待当前 PID 退出后将新包文件覆盖到当前 exe 所在目录（先在独立备份目录备份将被覆盖的旧文件，保留目录内其他个人文件，重试 20 次；失败自动从备份回滚），成功后 `Start-Process` 启动新版并清理临时目录，Rust 侧调用 `cx.quit()` 退出旧进程。
+  - 日志写入系统临时目录 `kafka-client-update.log` 便于排查替换阶段问题。
 - **运行日志**：独立整页展示 `tracing` 运行与审计日志；含日志总数、Error、Warn 与当前筛选数量统计卡，支持级别过滤、关键词搜索、复制筛选结果、导出文件、清空与打开日志目录。
 - **意见反馈**：支持提交 GitHub Issue（类型、标题、描述、可编辑目标仓库默认 `wanzaixiaoxin/kafka-ui`）。
   - 方式一（无需 Token）：本地保存脱敏日志报告并用浏览器打开预填好的 GitHub New Issue 页面。

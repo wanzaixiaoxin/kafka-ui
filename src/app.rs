@@ -73,6 +73,7 @@ pub enum ModalState {
     MessageDetail(ConsumedMessage),
     Licenses,
     AboutProduct,
+    Update,
 }
 
 #[derive(Clone)]
@@ -310,6 +311,15 @@ pub struct KafkaApp {
 
     pub(crate) detail_text: Entity<TextInput>,
     pub(crate) detail_scroll: gpui::ScrollHandle,
+    pub(crate) upd_checking: bool,
+    pub(crate) upd_downloading: bool,
+    pub(crate) upd_info: Option<crate::updater::ReleaseInfo>,
+    pub(crate) upd_message: String,
+    pub(crate) upd_downloaded: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) upd_expected: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) upd_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) upd_staged_dir: Option<std::path::PathBuf>,
+    pub(crate) upd_notes_scroll: gpui::ScrollHandle,
 
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -560,6 +570,15 @@ impl KafkaApp {
 
             detail_text: cx.new(|cx| TextInput::new(window, cx).multi_line(10, 20_000).placeholder("消息内容").highlighter(json_highlights)),
             detail_scroll: gpui::ScrollHandle::new(),
+            upd_checking: false,
+            upd_downloading: false,
+            upd_info: None,
+            upd_message: String::new(),
+            upd_downloaded: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            upd_expected: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            upd_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            upd_staged_dir: None,
+            upd_notes_scroll: gpui::ScrollHandle::new(),
 
             _subscriptions: subscriptions,
         };
@@ -603,6 +622,13 @@ impl KafkaApp {
 
         window.focus(&app.root_focus, cx);
         app.refresh_connections_list(cx);
+        if app.settings.auto_check_update {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |view, cx| view.check_for_update(false, cx));
+            })
+            .detach();
+        }
         if let Some(cid) = app.active_conn_id.clone() {
             let seq = WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
             let tab_token = format!("tab-init-{}-{}", chrono::Local::now().timestamp_millis(), seq);
@@ -1337,6 +1363,18 @@ impl KafkaApp {
             .bg(colors.overlay)
             .shadow_md()
             .occlude()
+            .child(
+                Button::new("menu-check-update", if self.upd_has_new_version() { ch("有新版本可用", "Update available") } else { ch("检查更新", "Check for Updates") })
+                    .variant(if self.upd_has_new_version() { ButtonVariant::Subtle } else { ButtonVariant::Ghost })
+                    .full_width()
+                    .icon(IconName::Download)
+                    .on_click({
+                        let v_upd = root_entity.clone();
+                        move |_, _, cx| {
+                            v_upd.update(cx, |v, cx| v.check_for_update(true, cx));
+                        }
+                    }),
+            )
             .child(item_btn("menu-runtime-logs", logs_label, IconName::Bug, Box::new(|v, _cx| {
                 v.return_page = Some(v.page.clone());
                 v.page = Page::Logs;
