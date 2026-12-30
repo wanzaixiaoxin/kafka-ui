@@ -4,11 +4,12 @@ use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::Input;
 use ely_core::primitives::{IconName, Severity};
-use ely_core::tables::Table;
+use ely_core::theme::ControlSize;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 use crate::app::{KafkaApp, ModalState};
-use crate::ui_helpers::{labeled_field, muted_hint, section_card, short_text};
+use crate::datatable::{render_paged_table, ColWidth, Column};
+use crate::ui_helpers::{cell_badge, labeled_field, muted_hint, section_card, short_text};
 use super::{page_scroll, page_title};
 
 pub fn open_new_form(app: &mut KafkaApp, cx: &mut Context<KafkaApp>) {
@@ -95,10 +96,12 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         return page_scroll("conn-scroll", root).into_any_element();
     }
 
-    let mut table = Table::new([tr("名称"), "Brokers", tr("Client ID"), tr("安全协议"), tr("状态"), tr("操作")]);
-    for (idx, c) in app.connections.iter().enumerate() {
+    let total = app.connections.len();
+    let page_items = app.page_slice("conns", app.connections.clone());
+    let mut rows: Vec<Vec<AnyElement>> = Vec::with_capacity(page_items.len());
+    for (idx, c) in page_items.into_iter().enumerate() {
         let is_active = app.active_conn_id.as_deref() == Some(c.id.as_str());
-        let mut sec_tags = div().flex().flex_wrap().gap_1();
+        let mut sec_tags = div().flex().flex_wrap().items_center().gap_1().w_full().overflow_hidden();
         if c.ssl {
             sec_tags = sec_tags.child(Badge::new("SSL").tone(Tone::Success));
         }
@@ -124,93 +127,122 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         let v_newtab = view.clone();
         let actions = div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_1()
+            .gap_2()
+            .w_full()
+            .overflow_hidden()
             .child(
-                Button::new(format!("cu-{idx}"), if is_active { ch("当前页签", "Current Tab") } else { ch("在此页打开", "Open in Current Tab") })
-                    .variant(if is_active { ButtonVariant::Subtle } else { ButtonVariant::Primary })
-                    .disabled(is_active)
-                    .on_click(move |_, _, cx| {
-                        let id = id_use.clone();
-                        v_use.update(cx, |v, cx| v.retarget_current_tab(&id, cx));
-                    }),
+                div().flex_none().child(
+                    Button::new(format!("cu-{idx}"), ch("在此页打开", "Open Here"))
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .disabled(is_active)
+                        .on_click(move |_, _, cx| {
+                            let id = id_use.clone();
+                            v_use.update(cx, |v, cx| v.retarget_current_tab(&id, cx));
+                        }),
+                ),
             )
             .child(
-                Button::new(format!("ctab-{idx}"), ch("新页签打开", "Open in New Tab"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(move |_, _, cx| {
-                        let id = id_for_tab.clone();
-                        v_newtab.update(cx, |v, cx| v.open_cluster_tab(id, cx));
-                    }),
+                div().flex_none().child(
+                    Button::new(format!("ctab-{idx}"), ch("新页签打开", "New Tab"))
+                        .variant(ButtonVariant::Link)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            let id = id_for_tab.clone();
+                            v_newtab.update(cx, |v, cx| v.open_cluster_tab(id, cx));
+                        }),
+                ),
             )
             .child(
-                Button::new(format!("ct-{idx}"), tr("测试"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(move |_, _, cx| {
-                        v_test.update(cx, |v, cx| {
-                            let core = v.core.clone();
-                            let target = v.connections.iter().find(|x| x.id == id_test).cloned();
-                            if let Some(conn_rec) = target {
-                                v.spawn_bg(cx, async move { core.test_connection(conn_rec).await }, |view, res, cx| {
-                                    let (title, severity, message) = match res {
-                                        Ok(r) if r.success => {
-                                            let brokers = r.brokers.unwrap_or_default().into_iter()
-                                                .map(|b| format!("Node {}: {}:{}", b.id, b.host, b.port))
-                                                .collect::<Vec<_>>()
-                                                .join("\n");
-                                            (tr("连接成功").to_string(), Severity::Success, format!("成功连接到 Kafka 集群！\nBroker 列表:\n{brokers}"))
-                                        }
-                                        Ok(r) => (tr("连接失败").to_string(), Severity::Danger, r.error.unwrap_or_else(|| "未知错误".into())),
-                                        Err(e) => (tr("连接失败").to_string(), Severity::Danger, e),
-                                    };
-                                    view.modal = ModalState::Alert { title, message, severity };
-                                    cx.notify();
-                                });
-                            } else {
-                                let _ = cid_str;
-                            }
-                        });
-                    }),
+                div().flex_none().child(
+                    Button::new(format!("ct-{idx}"), tr("测试"))
+                        .variant(ButtonVariant::Link)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            v_test.update(cx, |v, cx| {
+                                let core = v.core.clone();
+                                let target = v.connections.iter().find(|x| x.id == id_test).cloned();
+                                if let Some(conn_rec) = target {
+                                    v.spawn_bg(cx, async move { core.test_connection(conn_rec).await }, |view, res, cx| {
+                                        let (title, severity, message) = match res {
+                                            Ok(r) if r.success => {
+                                                let brokers = r.brokers.unwrap_or_default().into_iter()
+                                                    .map(|b| format!("Node {}: {}:{}", b.id, b.host, b.port))
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                (tr("连接成功").to_string(), Severity::Success, format!("成功连接到 Kafka 集群！\nBroker 列表:\n{brokers}"))
+                                            }
+                                            Ok(r) => (tr("连接失败").to_string(), Severity::Danger, r.error.unwrap_or_else(|| "未知错误".into())),
+                                            Err(e) => (tr("连接失败").to_string(), Severity::Danger, e),
+                                        };
+                                        view.modal = ModalState::Alert { title, message, severity };
+                                        cx.notify();
+                                    });
+                                } else {
+                                    let _ = cid_str;
+                                }
+                            });
+                        }),
+                ),
             )
             .child(
-                Button::new(format!("ce-{idx}"), tr("编辑"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(move |_, _, cx| {
-                        v_edit.update(cx, |v, cx| {
-                            if let Some(c) = v.connections.iter().find(|x| x.id == conn_edit.id).cloned() {
-                                open_edit_form(v, &c, cx);
-                            }
-                        });
-                    }),
+                div().flex_none().child(
+                    Button::new(format!("ce-{idx}"), tr("编辑"))
+                        .variant(ButtonVariant::Link)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            v_edit.update(cx, |v, cx| {
+                                if let Some(c) = v.connections.iter().find(|x| x.id == conn_edit.id).cloned() {
+                                    open_edit_form(v, &c, cx);
+                                }
+                            });
+                        }),
+                ),
             )
             .child(
-                Button::new(format!("cd-{idx}"), tr("删除"))
-                    .variant(ButtonVariant::Danger)
-                    .on_click(move |_, _, cx| {
-                        v_del.update(cx, |v, cx| {
-                            v.modal = ModalState::ConfirmDeleteConnection(id_del.clone());
-                            cx.notify();
-                        });
-                    }),
+                div().flex_none().child(
+                    Button::new(format!("cd-{idx}"), tr("删除"))
+                        .variant(ButtonVariant::Danger)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| {
+                            v_del.update(cx, |v, cx| {
+                                v.modal = ModalState::ConfirmDeleteConnection(id_del.clone());
+                                cx.notify();
+                            });
+                        }),
+                ),
             );
 
         if c.read_only { sec_tags = sec_tags.child(Badge::new(ch("只读", "RO")).tone(Tone::Warning)); }
-        table = table.row([
+        let tab_count = app.tabs.iter().filter(|t| t.conn_id.as_deref() == Some(c.id.as_str())).count();
+        let status_badge = if is_active {
+            cell_badge(ch("当前页签", "Current Tab"), Tone::Success)
+        } else if tab_count > 0 {
+            cell_badge(format!("{} {}", ch("已开", "Open"), tab_count), Tone::Info)
+        } else {
+            cell_badge(ch("未打开", "Not open"), Tone::Neutral)
+        };
+        rows.push(vec![
             div().font_weight(gpui::FontWeight::SEMIBOLD).child(c.name.clone()).into_any_element(),
-            div().child(short_text(&c.brokers.join(", "), 32)).into_any_element(),
+            div().child(short_text(&c.brokers.join(", "), 40)).into_any_element(),
             div().child(c.client_id.clone()).into_any_element(),
             sec_tags.into_any_element(),
-                        {
-                let tab_count = app.tabs.iter().filter(|t| t.conn_id.as_deref() == Some(c.id.as_str())).count();
-                if is_active { div().child(Badge::new(ch("当前页签", "Current Tab")).tone(Tone::Success)) }
-                else if tab_count > 0 { div().child(Badge::new(format!("{} {}", ch("已开", "Open"), tab_count)).tone(Tone::Info)) }
-                else { div().child(Badge::new(ch("未打开", "Not open")).tone(Tone::Neutral)) }
-            }.into_any_element(),            actions.into_any_element(),
+            status_badge.into_any_element(),
+            actions.into_any_element(),
         ]);
     }
 
-    root = root.child(section_card(tr("已保存的连接"), crate::ui_helpers::table_scroll("tbl-pages-connections-rs-9583", table), cx));
+    let cols = vec![
+        Column::new(tr("名称"), "", ColWidth::Fixed(130.0)),
+        Column::new("Brokers", "", ColWidth::Flex),
+        Column::new("Client ID", "", ColWidth::Fixed(135.0)),
+        Column::new(tr("安全协议"), "", ColWidth::Fixed(170.0)),
+        Column::new(tr("状态"), "", ColWidth::Fixed(105.0)),
+        Column::new(tr("操作"), "", ColWidth::Fixed(300.0)),
+    ];
+    let table_el = render_paged_table(app, cx, "conns", cols, rows, total, "", false, ch("暂无已保存的连接", "No saved connections"));
+    root = root.child(section_card(tr("已保存的连接"), table_el, cx));
     page_scroll("conn-scroll", root).into_any_element()
 }
 

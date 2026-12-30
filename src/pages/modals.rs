@@ -285,7 +285,7 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                         .gap_2()
                         .child(Badge::new(format!("Topic: {}", msg.topic)).tone(Tone::Info))
                         .child(Badge::new(format!("Partition: {}", msg.partition)).tone(Tone::Neutral))
-                        .child(Badge::new(format!("Offset: {}", msg.offset)).tone(Tone::Accent))
+                        .child(Badge::new(format!("Offset: {}", msg.offset)).tone(Tone::Neutral))
                         .child(Badge::new(fmt_ts(msg.timestamp)).tone(Tone::Neutral))
                         .children(msg.value_base64.is_some().then(|| Badge::new("非 UTF-8 二进制（已附 Base64）").tone(Tone::Warning))),
                 )
@@ -517,7 +517,7 @@ pub fn render_modal(modal: ModalState, app: &KafkaApp, _window: &mut Window, cx:
                             let dir = view_open_dir.read(cx).core.data_dir.clone();
                             let _ = std::process::Command::new("explorer").arg(dir).spawn();
                         }))
-                        .child(Button::new("about-close-btn", ch("关闭", "Close")).primary().on_click(move |_, _, cx| close_modal(&view_close_btn, cx))),
+                        .child(Button::new("about-close-btn", ch("关闭", "Close")).on_click(move |_, _, cx| close_modal(&view_close_btn, cx))),
                 );
 
             Some(

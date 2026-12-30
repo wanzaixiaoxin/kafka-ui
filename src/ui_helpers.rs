@@ -1,5 +1,5 @@
 use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
-use ely_core::data_display::Tone;
+use ely_core::data_display::{Badge, Tone};
 use ely_core::theme::ActiveTheme;
 use gpui::{App, Div, ElementId, InteractiveElement, StatefulInteractiveElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 
@@ -72,7 +72,7 @@ pub fn kv_lines(text: &str) -> Vec<(String, String)> {
 pub fn lag_tone(lag: &str) -> Tone {
     match lag.parse::<i64>().unwrap_or(0) {
         n if n <= 0 => Tone::Success,
-        n if n < 100 => Tone::Accent,
+        n if n < 100 => Tone::Info,
         n if n < 1000 => Tone::Warning,
         _ => Tone::Danger,
     }
@@ -83,7 +83,6 @@ pub fn group_state_tone(state: &str) -> Tone {
         "Stable" => Tone::Success,
         "PreparingRebalance" | "CompletingRebalance" => Tone::Warning,
         "Dead" => Tone::Danger,
-        "Empty" => Tone::Info,
         _ => Tone::Neutral,
     }
 }
@@ -146,4 +145,11 @@ pub fn table_scroll(id: impl Into<ElementId>, table: ely_core::tables::Table) ->
         .min_w_0()
         .overflow_x_scroll()
         .child(table)
+}
+
+
+/// Badge inside a table cell or flex-col parent: the flex-row wrapper takes full
+/// block width while the Badge keeps its natural content width (no full-row bar).
+pub fn cell_badge(label: impl Into<gpui::SharedString>, tone: Tone) -> Div {
+    div().flex().items_center().child(Badge::new(label).tone(tone))
 }

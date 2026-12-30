@@ -1,13 +1,15 @@
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::{Choice, Input, Select, Switch};
+use ely_core::navigation::Tabs;
 use ely_core::primitives::IconName;
+use ely_core::theme::ActiveTheme;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::KafkaApp;
 use crate::datatable::{cmp_num_str, cmp_text, render_paged_table, ColWidth, Column};
 use crate::pages::topic_detail::read_text;
-use crate::ui_helpers::{group_state_tone, lag_tone, labeled_field, muted_hint, section_card, short_text};
+use crate::ui_helpers::{cell_badge, group_state_tone, lag_tone, labeled_field, muted_hint, section_card, short_text};
 use crate::i18n::ch;
 use super::{page_scroll, page_title};
 
@@ -80,10 +82,10 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         let v_det = view.clone();
         rows.push(vec![
             div().font_weight(gpui::FontWeight::MEDIUM).child(short_text(&g.group_id, 50)).into_any_element(),
-            div().child(Badge::new(g.state.clone()).tone(group_state_tone(&g.state))).into_any_element(),
+            cell_badge(g.state.clone(), group_state_tone(&g.state)).into_any_element(),
             div().child(g.members.to_string()).into_any_element(),
             div().child(short_text(&g.protocol, 40)).into_any_element(),
-            Button::new(format!("gd-{i}"), ch("详情与 Lag", "Details & Lag")).variant(ButtonVariant::Primary).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
+            Button::new(format!("gd-{i}"), ch("详情与 Lag", "Details & Lag")).variant(ButtonVariant::Link).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
                 v_det.update(cx, |v, cx| v.open_group_detail(&gid, cx));
             }).into_any_element(),
         ]);
@@ -91,9 +93,9 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
 
     let cols = vec![
         Column::new("Group ID", "group_id", ColWidth::Flex),
-        Column::new(tr_lbl_state(), "state", ColWidth::Fixed(170.0)),
+        Column::new(tr_lbl_state(), "state", ColWidth::Fixed(140.0)),
         Column::new(ch("成员数", "Members"), "members", ColWidth::Fixed(100.0)),
-        Column::new(ch("协议", "Protocol"), "protocol", ColWidth::Fixed(170.0)),
+        Column::new(ch("协议", "Protocol"), "protocol", ColWidth::Fixed(140.0)),
         Column::new(ch("操作", "Actions"), "", ColWidth::Fixed(140.0)),
     ];
 
@@ -170,48 +172,55 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
             })),
     );
 
-    let tab_btn = |id: &'static str, key: &str, label: &str| {
+    let tabs_bar = Tabs::new(
+        "gd-tabs",
+        [
+            Choice::new("offsets", "Offset & Lag"),
+            Choice::new("members", ch("组成员", "Members")),
+        ],
+        app.group_detail_tab.clone(),
+    )
+    .on_change({
         let v = view.clone();
-        let key_s = key.to_string();
-        let active = app.group_detail_tab == key;
-        Button::new(id, label.to_string())
-            .variant(if active { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-            .on_click(move |_, _, cx| {
-                let key_c = key_s.clone();
-                v.update(cx, |v, cx| {
-                    v.group_detail_tab = key_c;
-                    cx.notify();
-                });
-            })
-    };
+        move |val, _, cx| {
+            let val_s = val.to_string();
+            v.update(cx, |v, cx| {
+                v.group_detail_tab = val_s;
+                cx.notify();
+            });
+        }
+    });
 
-    root = root.child(
-        div()
-            .flex()
-            .gap_2()
-            .child(tab_btn("gd-tab-offsets", "offsets", "Offset & Lag"))
-            .child(tab_btn("gd-tab-members", "members", ch("组成员", "Members"))),
-    );
+    root = root.child(tabs_bar);
 
     let Some(ref detail) = app.group_detail else {
         root = root.child(section_card(ch("加载中", "Loading"), muted_hint(ch("正在查询消费者组信息与消费滞后（Lag）…", "Loading group info and lag..."), cx), cx));
         return page_scroll("gd-scroll", root).into_any_element();
     };
 
+    let meta_item = |label: &str, value: String| {
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(muted_hint(label.to_string(), cx))
+            .child(div().text_size(px(13.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(cx.theme().colors.fg).child(value))
+    };
+
     let mut info_strip = div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_3()
+        .gap_4()
         .child(Badge::new(detail.state.clone()).tone(group_state_tone(&detail.state)));
     if !detail.group_type.is_empty() {
         info_strip = info_strip.child(Badge::new(detail.group_type.clone()).tone(Tone::Info));
     }
     info_strip = info_strip
-        .child(div().child(format!("{} {}", ch("协议:", "Protocol:"), if detail.protocol.is_empty() { "-" } else { &detail.protocol })))
-        .child(div().child(format!("{} {}", ch("活跃成员:", "Active members:"), detail.members.len())));
+        .child(meta_item(ch("协议", "Protocol"), if detail.protocol.is_empty() { "-".into() } else { detail.protocol.clone() }))
+        .child(meta_item(ch("活跃成员", "Active members"), detail.members.len().to_string()));
     if !detail.coordinator.is_empty() {
-        info_strip = info_strip.child(div().child(format!("Coordinator: {}", detail.coordinator)));
+        info_strip = info_strip.child(meta_item("Coordinator", detail.coordinator.clone()));
     }
 
     root = root.child(info_strip);
@@ -331,7 +340,7 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 div().child(o.partition.to_string()).into_any_element(),
                 div().child(o.current_offset.clone()).into_any_element(),
                 div().child(o.log_end_offset.clone()).into_any_element(),
-                div().child(Badge::new(o.lag.clone()).tone(lag_tone(&o.lag))).into_any_element(),
+                cell_badge(&o.lag, lag_tone(&o.lag)).into_any_element(),
             ]).collect();
 
             let cols = vec![
@@ -350,7 +359,7 @@ pub fn render_detail(gid: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .child(muted_hint(format!("{} · {}", format!("{} {} / {}", ch("符合阈值", "Matching"), total, ch("个分区", "partitions")), ch("点击 Lag 表头可按积压大小升降序排列", "Click Lag header to sort by backlog")), cx))
                 .child(render_paged_table(app, cx, "gd_offsets", cols, rows, total, &sb, sd, ch("没有符合当前 Lag 阈值的分区", "No partitions match current Lag filter")));
 
-            root = root.child(section_card("Offset & Lag", card_body, cx));
+            root = root.child(section_card(ch("分区消费进度", "Partition Offsets"), card_body, cx));
         }
     }
 

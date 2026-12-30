@@ -275,7 +275,8 @@ pub fn render_paged_table(
             ColWidth::Flex => 100.0,
         })
         .sum();
-    let table_w = (app.viewport_width - 256.0).max(min_table_w);
+    // Sidebar 168 + page padding 32 + card padding/border 34 = 234; leave 2px slack for rounding.
+    let table_w = (app.viewport_width - 236.0).max(min_table_w);
 
     let table_scroll = div()
         .id(format!("{base_id}-tbl-scroll"))

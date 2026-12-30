@@ -1,5 +1,5 @@
 use ely_core::buttons::{Button, ButtonVariant};
-use ely_core::data_display::{Badge, Tone};
+use ely_core::data_display::Tone;
 use ely_core::forms::{Input, Switch};
 use ely_core::primitives::{IconName, Severity};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
@@ -36,8 +36,9 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 }),
         )
         .child(
-            Button::new("topics-refresh", "刷新")
+            Button::new("topics-refresh", ch("刷新", "Refresh"))
                 .icon(IconName::RefreshCw)
+                .size(ely_core::theme::ControlSize::Sm)
                 .on_click(move |_, _, cx| {
                     v_reload.update(cx, |v, cx| { v.tv_reset_page("topics"); v.load_topics(cx); });
                 }),
@@ -104,7 +105,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             div().font_weight(gpui::FontWeight::MEDIUM).child(t.topic.clone()).into_any_element(),
             div().child(t.partitions.to_string()).into_any_element(),
             div().child(t.replicas.to_string()).into_any_element(),
-            div().child(if t.is_internal { Badge::new(tr("内部")).tone(Tone::Warning) } else { Badge::new(tr("业务")).tone(Tone::Info) }).into_any_element(),
+            crate::ui_helpers::cell_badge(if t.is_internal { ch("内部", "Internal") } else { ch("业务", "Business") }, if t.is_internal { Tone::Info } else { Tone::Neutral }).into_any_element(),
             Button::new(format!("t-det-{i}"), tr("详情")).variant(ButtonVariant::Link).size(ely_core::theme::ControlSize::Sm).on_click(move |_, _, cx| {
                 v_det.update(cx, |v, cx| v.open_topic_detail(&name, cx));
             }).into_any_element(),

@@ -25,7 +25,7 @@ fn metric_box(label: &str, value: String, sub: &str, tone: Tone, cx: &gpui::App)
         .bg(colors.surface)
         .child(div().text_size(px(13.0)).text_color(colors.fg_muted).child(label.to_string()))
         .child(div().text_size(px(26.0)).font_weight(FontWeight::BOLD).text_color(colors.fg).child(value))
-        .child(Badge::new(sub.to_string()).tone(tone))
+        .child(div().flex().items_center().child(Badge::new(sub.to_string()).tone(tone)))
 }
 
 pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
@@ -36,7 +36,6 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         let v = view.clone();
         Button::new("dash-refresh", ch("刷新", "Refresh"))
             .icon(IconName::RefreshCw)
-            .primary()
             .disabled(!has_conn)
             .on_click(move |_, _, cx| {
                 v.update(cx, |v, cx| v.reload_overview(cx));

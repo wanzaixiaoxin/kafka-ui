@@ -1,6 +1,7 @@
-use ely_core::buttons::{Button, ButtonVariant};
+use ely_core::buttons::Button;
 use ely_core::data_display::{Badge, Tone};
 use ely_core::forms::{Choice, Input, Select, Switch};
+use ely_core::navigation::Tabs;
 use ely_core::primitives::{IconName, Severity};
 use ely_core::theme::ControlSize;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
@@ -11,7 +12,7 @@ use kafka_core::kafka::topic_service::ConfigEntryInfo;
 use crate::app::KafkaApp;
 use crate::datatable::{cmp_text, render_paged_table, ColWidth, Column};
 use crate::i18n::ch;
-use crate::ui_helpers::{labeled_field, muted_hint, section_card, short_text};
+use crate::ui_helpers::{cell_badge, labeled_field, muted_hint, section_card, short_text};
 use super::{page_scroll, page_title};
 
 impl KafkaApp {
@@ -140,13 +141,8 @@ fn acl_row_cells(a: &AclEntryInfo) -> Vec<AnyElement> {
         "LITERAL" => ch("精确", "LITERAL"),
         _ => ch("匹配", "MATCH"),
     };
-    let perm_badge = if a.permission == "DENY" {
-        Badge::new("DENY").tone(Tone::Danger)
-    } else if a.permission == "ALLOW" {
-        Badge::new("ALLOW").tone(Tone::Success)
-    } else {
-        Badge::new(a.permission.clone()).tone(Tone::Neutral)
-    };
+    let perm_tone = if a.permission == "DENY" { Tone::Danger } else if a.permission == "ALLOW" { Tone::Success } else { Tone::Neutral };
+    let perm_badge = cell_badge(a.permission.clone(), perm_tone);
     vec![
         div().w_full().overflow_hidden().child(a.resource_type.clone()).into_any_element(),
         div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::MEDIUM).child(a.resource_name.clone()).into_any_element(),
@@ -194,10 +190,15 @@ fn render_brokers_tab(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: &gpui::E
             .controller_id
             .map(|id| format!("#{id} {}", info.controller_endpoint))
             .unwrap_or_else(|| ch("未知", "Unknown").to_string());
-        let mut ops_badges = div().flex().flex_wrap().items_center().gap_1p5();
-        for op in &info.authorized_operations {
-            ops_badges = ops_badges.child(Badge::new(op.clone()).tone(Tone::Neutral));
-        }
+        let ops_badges = if info.authorized_operations.is_empty() {
+            muted_hint(ch("未返回集群级授权操作", "No cluster-level operations reported"), cx)
+        } else {
+            let mut wrap = div().flex().flex_wrap().items_center().gap_1();
+            for op in &info.authorized_operations {
+                wrap = wrap.child(Badge::new(op.clone()).tone(Tone::Neutral));
+            }
+            wrap
+        };
         let info_card = div()
             .flex()
             .flex_col()
@@ -365,14 +366,13 @@ fn render_brokers_tab(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: &gpui::E
             } else {
                 c.value.clone().unwrap_or_else(|| "null".into())
             };
-            let mut flags = div().flex().flex_wrap().items_center().gap_1();
-            if c.is_default {
-                flags = flags.child(Badge::new(ch("默认", "Default")).tone(Tone::Neutral));
-            } else {
-                flags = flags.child(Badge::new(ch("自定义", "Custom")).tone(Tone::Accent));
-            }
+            let mut flags = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Badge::new(if c.is_default { ch("默认", "Default") } else { ch("自定义", "Custom") }).tone(if c.is_default { Tone::Neutral } else { Tone::Info }));
             if c.is_read_only {
-                flags = flags.child(Badge::new(ch("只读", "RO")).tone(Tone::Warning));
+                flags = flags.child(Badge::new(ch("只读", "RO")).tone(Tone::Neutral));
             }
             vec![
                 div().w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::MEDIUM).child(c.name).into_any_element(),
@@ -708,32 +708,28 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         .child(page_title(ch("集群运维（只读）", "Cluster Ops (Read-only)")))
         .child(muted_hint(ch("仅查询集群配置、权限与拓扑信息，不修改集群状态", "Inspects configs, ACLs and topology without changing cluster state"), cx));
 
-    let tab_btn = |id: &'static str, key: &str, label: &str| {
+    let tabs = Tabs::new(
+        "ops-tabs",
+        [
+            Choice::new("brokers", ch("节点与 Broker 配置", "Brokers & Configs")),
+            Choice::new("acl", ch("ACL 权限查询", "ACL Browser")),
+            Choice::new("access", ch("有效权限诊断", "Effective Access")),
+        ],
+        app.ops_tab.clone(),
+    )
+    .on_change({
         let v = view.clone();
-        let key_s = key.to_string();
-        let active = app.ops_tab == key;
-        Button::new(id, label.to_string())
-            .variant(if active { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-            .size(ControlSize::Sm)
-            .on_click(move |_, _, cx| {
-                let key_c = key_s.clone();
-                v.update(cx, |v, cx| {
-                    v.ops_tab = key_c.clone();
-                    if v.ops_cluster_info.is_none() && key_c == "brokers" {
-                        v.load_ops_brokers(None, cx);
-                    }
-                    cx.notify();
-                });
-            })
-    };
-
-    let tabs = div()
-        .flex()
-        .flex_wrap()
-        .gap_2()
-        .child(tab_btn("ops-tab-brokers", "brokers", ch("节点与 Broker 配置", "Brokers & Configs")))
-        .child(tab_btn("ops-tab-acl", "acl", ch("ACL 权限查询", "ACL Browser")))
-        .child(tab_btn("ops-tab-access", "access", ch("有效权限诊断", "Effective Access")));
+        move |val, _, cx| {
+            let key_c = val.to_string();
+            v.update(cx, |v, cx| {
+                v.ops_tab = key_c.clone();
+                if v.ops_cluster_info.is_none() && key_c == "brokers" {
+                    v.load_ops_brokers(None, cx);
+                }
+                cx.notify();
+            });
+        }
+    });
 
     let body = match app.ops_tab.as_str() {
         "acl" => render_acl_tab(app, cx, &view),

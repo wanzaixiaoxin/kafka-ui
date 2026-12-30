@@ -67,7 +67,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             .border_color(colors.border)
             .bg(colors.surface)
             .child(div().text_color(colors.fg_muted).child(label.to_string()))
-            .child(Badge::new(n.to_string()).tone(tone))
+            .child(div().flex().items_center().child(Badge::new(n.to_string()).tone(tone)))
     };
 
     let stats = div()
@@ -149,7 +149,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         };
         table = table.row([
             div().w(px(140.0)).child(fmt_ts(e.timestamp)).into_any_element(),
-            div().child(Badge::new(e.level.to_uppercase()).tone(tone)).into_any_element(),
+            div().flex().items_center().child(Badge::new(e.level.to_uppercase()).tone(tone)).into_any_element(),
             div().font_family(cx.theme().mono_family.clone()).child(short_text(&e.message, 160)).into_any_element(),
         ]);
     }

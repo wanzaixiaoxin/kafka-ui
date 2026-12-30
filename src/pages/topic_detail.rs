@@ -1,7 +1,8 @@
 use ely_core::buttons::{Button, ButtonVariant};
 use ely_core::data_display::{Badge, Tone};
-use ely_core::forms::{Input, Switch};
-use ely_core::primitives::Severity;
+use ely_core::forms::{Choice, Input, Switch};
+use ely_core::navigation::Tabs;
+use ely_core::primitives::{IconName, Severity};
 use ely_core::theme::{ActiveTheme, ControlSize};
 use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, div, px};
 
@@ -10,7 +11,7 @@ use kafka_core::kafka::consumer_service::{ConsumedMessage, FetchMessagesOptions}
 use crate::app::{KafkaApp, Page};
 use crate::datatable::{cmp_num_str, cmp_text, render_compact_pager, render_paged_table, ColWidth, Column};
 use crate::i18n::ch;
-use crate::ui_helpers::{labeled_field, muted_hint, parse_timestamp_ms, section_card, short_text};
+use crate::ui_helpers::{cell_badge, labeled_field, muted_hint, parse_timestamp_ms, section_card, short_text};
 use super::page_scroll;
 
 fn local_filter_matches(m: &ConsumedMessage, q_lower: &str) -> bool {
@@ -130,21 +131,25 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
     let t_reload = tname.clone();
     let v_reload = view.clone();
 
-    let tab_btn = |id: &'static str, key: &str, label: &str| {
+    let tabs_bar = Tabs::new(
+        "td-tabs",
+        [
+            Choice::new("messages", ch("消息浏览", "Messages")),
+            Choice::new("partitions", ch("分区与 Offset", "Partitions")),
+            Choice::new("configs", ch("Topic 配置", "Configs")),
+        ],
+        app.topic_detail_tab.clone(),
+    )
+    .on_change({
         let v = view.clone();
-        let key_s = key.to_string();
-        let active = app.topic_detail_tab == key;
-        Button::new(id, label.to_string())
-            .variant(if active { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-            .size(ControlSize::Sm)
-            .on_click(move |_, _, cx| {
-                let key_c = key_s.clone();
-                v.update(cx, |v, cx| {
-                    v.topic_detail_tab = key_c;
-                    cx.notify();
-                });
-            })
-    };
+        move |val, _, cx| {
+            let val_s = val.to_string();
+            v.update(cx, |v, cx| {
+                v.topic_detail_tab = val_s;
+                cx.notify();
+            });
+        }
+    });
 
     let header_bar = div()
         .flex()
@@ -155,9 +160,10 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
         .child(
             div()
                 .flex()
+                .min_w_0()
                 .items_center()
-                .gap_2p5()
-                .child(Button::new("td-back", ch("← 返回", "← Back")).size(ControlSize::Sm).on_click(move |_, _, cx| {
+                .gap_3()
+                .child(Button::new("td-back", ch("返回", "Back")).icon(IconName::ArrowLeft).variant(ButtonVariant::Secondary).size(ControlSize::Sm).on_click(move |_, _, cx| {
                     v_back.update(cx, |v, cx| {
                         v.page = crate::app::Page::Topics;
                         v.load_topics(cx);
@@ -165,35 +171,29 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 }))
                 .child(
                     div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .max_w(px(380.0))
-                        .child(format!("Topic: {tname}")),
+                        .max_w(px(460.0))
+                        .child(tname.clone()),
                 ),
         )
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(tab_btn("td-tab-msgs", "messages", ch("消息浏览", "Messages")))
-                .child(tab_btn("td-tab-parts", "partitions", ch("分区与 Offset", "Partitions")))
-                .child(tab_btn("td-tab-cfgs", "configs", ch("Topic 配置", "Configs")))
-                .child(
-                    Button::new("td-reload", ch("刷新", "Refresh")).size(ControlSize::Sm).on_click(move |_, _, cx| {
-                        v_reload.update(cx, |v, cx| {
-                            v.load_topic_meta(&t_reload, cx);
-                            v.start_message_fetch(cx, &t_reload);
-                        });
-                    }),
-                ),
+            Button::new("td-reload", ch("刷新", "Refresh"))
+                .icon(IconName::RefreshCw)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| {
+                    v_reload.update(cx, |v, cx| {
+                        v.load_topic_meta(&t_reload, cx);
+                        v.start_message_fetch(cx, &t_reload);
+                    });
+                }),
         );
 
-    let mut root = div().flex().flex_col().gap_2().child(header_bar);
+    let mut root = div().flex().flex_col().gap_3().child(header_bar).child(tabs_bar);
 
     match app.topic_detail_tab.as_str() {
         "partitions" => {
@@ -267,7 +267,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 div().font_weight(gpui::FontWeight::MEDIUM).child(c.name.clone()).into_any_element(),
                 div().child(c.value.clone().unwrap_or_else(|| "-".into())).into_any_element(),
                 div().child(c.source.clone()).into_any_element(),
-                div().child(if c.is_default { Badge::new(ch("默认", "Default")).tone(Tone::Neutral) } else { Badge::new(ch("自定义", "Custom")).tone(Tone::Accent) }).into_any_element(),
+                cell_badge(if c.is_default { ch("默认", "Default") } else { ch("自定义", "Custom") }, if c.is_default { Tone::Neutral } else { Tone::Info }).into_any_element(),
             ]).collect();
             let cols = vec![
                 Column::new(ch("配置项", "Config"), "name", ColWidth::Fixed(280.0)),
@@ -350,7 +350,6 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).child(ch("消息列表", "Messages")))
                 .child(muted_hint(format!("{} {} · {} {} 条", ch("已加载", "Loaded"), total_loaded, ch("本地匹配", "Matched"), total_filtered), cx));
             let stats_left = if filter_active {
                 let v_clear = view.clone();
@@ -390,10 +389,10 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 );
 
             let colors = cx.theme().colors.clone();
-            let msg_card = div()
+            let query_card = div()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .p_3()
                 .w_full()
                 .min_w_0()
@@ -402,8 +401,13 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .border_color(colors.border)
                 .bg(colors.surface)
                 .child(query_row)
+                .children(adv_panel);
+
+            let msg_card_body = div()
+                .flex()
+                .flex_col()
+                .gap_2()
                 .child(list_toolbar)
-                .children(adv_panel)
                 .child(render_paged_table(app, cx, "td_msgs", msg_cols, rows, total_filtered, &sb, sd, if app.td_loading_msgs {
                     ch("正在拉取消息，请稍候…", "Loading messages...")
                 } else if filter_active && total_loaded > 0 {
@@ -412,7 +416,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                     ch("当前条件下暂无消息，可调整分区或 Offset 后点击「查询消息」", "No messages for current query options; adjust partition or offset and click Query")
                 }));
 
-            root = root.child(msg_card);
+            root = root.child(query_card).child(section_card(ch("消息列表", "Messages"), msg_card_body, cx));
         }
     }
 
@@ -455,13 +459,26 @@ fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Enti
             v_fetch.update(cx, |v, cx| v.start_message_fetch(cx, &tn_fetch));
         });
 
+    let adv_count = [app.td_regex, app.td_from_beginning, app.td_read_committed]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
+
     let adv_btn = {
         let v = view.clone();
-        Button::new("td-adv-toggle", if app.td_adv_filter_open { ch("收起筛选 ▴", "Hide ▴") } else { ch("高级筛选 ▾", "Filters ▾") })
+        Button::new("td-adv-toggle", if app.td_adv_filter_open { ch("收起筛选", "Hide filters") } else { ch("高级筛选", "Filters") })
+            .trailing_icon(if app.td_adv_filter_open { IconName::ChevronUp } else { IconName::ChevronDown })
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
             .on_click(move |_, _, cx| v.update(cx, |v, cx| { v.td_adv_filter_open = !v.td_adv_filter_open; cx.notify(); }))
     };
+
+    let adv_entry = div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(adv_btn)
+        .children((adv_count > 0).then(|| Badge::new(adv_count.to_string()).tone(Tone::Info)));
 
     let query_row = div()
         .flex()
@@ -479,7 +496,7 @@ fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Enti
                 .child(div().w(px(76.0)).child(Input::new(&app.td_fetch_limit).size(ControlSize::Sm))),
         )
         .child(fetch_btn)
-        .child(adv_btn)
+        .child(adv_entry)
         .child(export_btn);
 
     let adv_panel = if app.td_adv_filter_open {
@@ -490,21 +507,19 @@ fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Enti
             div()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p_2p5()
+                .gap_2p5()
+                .p_3()
                 .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().colors.border)
                 .bg(cx.theme().colors.sunken)
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
-                        .child(div().w(px(230.0)).child(labeled_field(ch("Key 过滤", "Key Filter"), Input::new(&app.td_fetch_key).size(ControlSize::Sm), cx)))
-                        .child(div().w(px(260.0)).child(labeled_field(ch("Value 过滤", "Value Filter"), Input::new(&app.td_fetch_val).size(ControlSize::Sm), cx)))
-                        .child(div().w(px(180.0)).child(labeled_field("结束 Offset", Input::new(&app.td_fetch_end).size(ControlSize::Sm), cx)))
-                        .child(div().w(px(220.0)).child(labeled_field(ch("起始时间", "Start Time"), Input::new(&app.td_fetch_ts).size(ControlSize::Sm), cx))),
+                        .gap_3()
+                        .child(div().w(px(220.0)).child(labeled_field(ch("Key 过滤", "Key Filter"), Input::new(&app.td_fetch_key).size(ControlSize::Sm), cx)))
+                        .child(div().w(px(240.0)).child(labeled_field(ch("Value 过滤", "Value Filter"), Input::new(&app.td_fetch_val).size(ControlSize::Sm), cx)))
+                        .child(div().w(px(170.0)).child(labeled_field("结束 Offset", Input::new(&app.td_fetch_end).size(ControlSize::Sm), cx)))
+                        .child(div().w(px(240.0)).child(labeled_field(ch("起始时间", "Start Time"), Input::new(&app.td_fetch_ts).size(ControlSize::Sm), cx))),
                 )
                 .child(
                     div()
@@ -523,7 +538,9 @@ fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Enti
                         })),
                 ),
         )
-    } else { None };
+    } else {
+        None
+    };
 
     (query_row, adv_panel)
 }
