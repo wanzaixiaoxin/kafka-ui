@@ -105,10 +105,12 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 .gap_2()
                 .child(div().flex_1().min_w(px(260.)).child(labeled_field(ch("保存文件路径", "Save File Path"), Input::new(&app.ex_path), cx)))
                 .child(Button::new("ex-browse", ch("浏览…", "Browse...")).on_click(move |_, _, cx| {
-                    let default_name = format!("export.{}", v_browse_save.read(cx).ex_format);
-                    if let Some(path) = rfd::FileDialog::new().set_file_name(&default_name).save_file() {
-                        v_browse_save.update(cx, |v, cx| v.set_input(&v.ex_path, &path.to_string_lossy(), cx));
-                    }
+                    v_browse_save.update(cx, |v, cx| {
+                        let default_name = format!("export.{}", v.ex_format);
+                        v.prompt_save_path(cx, &default_name, |v, path_str, cx| {
+                            v.set_input(&v.ex_path, &path_str, cx);
+                        });
+                    });
                 })),
         )
         .child(
@@ -120,8 +122,8 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                     v_exp_start.update(cx, |v, cx| {
                         let topic = read_text(&v.ex_topic, cx).trim().to_string();
                         let path = read_text(&v.ex_path, cx).trim().to_string();
-                        let max_count = opt_i64(&read_text(&v.ex_max, cx)).unwrap_or(0);
-                        if topic.is_empty() || path.is_empty() || max_count <= 0 {
+                        let max_count_raw = opt_i64(&read_text(&v.ex_max, cx)).unwrap_or(0);
+                        if topic.is_empty() || path.is_empty() || max_count_raw <= 0 {
                             v.toast(cx, ch("请完整填写 Topic、保存路径和有效的导出条数", "Fill topic, save path and valid count"), Severity::Warning);
                             return;
                         }
@@ -130,7 +132,7 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                             partition: None,
                             offset_start: None,
                             offset_end: None,
-                            max_count: max_count as u32,
+                            max_count: max_count_raw.clamp(1, 200_000) as u32,
                             format: v.ex_format.clone(),
                             save_path: path,
                         };
@@ -142,8 +144,12 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                         v.ex_running = true;
                         v.ex_progress = None;
                         let tag = v.window_token.clone();
+                        let token_check = tag.clone();
                         let core = v.core.clone();
-                        v.spawn_bg(cx, async move { core.start_export(&cid, &tag, opts).await }, |view, res, cx| {
+                        v.spawn_bg(cx, async move { core.start_export(&cid, &tag, opts).await }, move |view, res, cx| {
+                            if view.window_token != token_check {
+                                return;
+                            }
                             if let Err(e) = res {
                                 view.ex_running = false;
                                 view.toast(cx, e, Severity::Danger);

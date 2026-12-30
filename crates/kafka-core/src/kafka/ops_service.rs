@@ -148,7 +148,7 @@ fn poll_for_event(
 ) -> Result<EventGuard, String> {
     let deadline = Instant::now() + Duration::from_millis(ADMIN_TIMEOUT_MS as u64 + 3000);
     while Instant::now() < deadline {
-        let remaining_ms = (deadline - Instant::now()).as_millis().min(1000) as c_int;
+        let remaining_ms = deadline.saturating_duration_since(Instant::now()).as_millis().min(1000) as c_int;
         let ev = unsafe { rdsys::rd_kafka_queue_poll(rkqu, remaining_ms.max(1)) };
         if ev.is_null() {
             continue;

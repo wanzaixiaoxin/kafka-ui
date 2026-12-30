@@ -101,12 +101,27 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
             let text = copy_text.clone();
             let v = view.clone();
             move |_, _, cx| {
-                if let Some(path) = rfd::FileDialog::new().set_file_name("kafka-logs.log").save_file() {
-                    match std::fs::write(&path, &text) {
-                        Ok(()) => v.update(cx, |v, cx| v.toast(cx, ch("日志文件已导出", "Log file exported"), Severity::Success)),
-                        Err(e) => v.update(cx, |v, cx| v.toast(cx, format!("{e}"), Severity::Danger)),
-                    }
-                }
+                let text_c = text.clone();
+                v.update(cx, |v, cx| {
+                    let text_in = text_c.clone();
+                    v.prompt_save_path(cx, "kafka-logs.log", move |v, path_str, cx| {
+                        let content = text_in.clone();
+                        v.spawn_bg(
+                            cx,
+                            async move {
+                                tokio::task::spawn_blocking(move || std::fs::write(&path_str, content.as_bytes()).map_err(|e| e.to_string()))
+                                    .await
+                                    .map_err(|e| e.to_string())?
+                            },
+                            move |view, res, cx| {
+                                match res {
+                                    Ok(()) => view.toast(cx, ch("日志文件已导出", "Log file exported"), Severity::Success),
+                                    Err(e) => view.toast(cx, format!("{e}"), Severity::Danger),
+                                }
+                            },
+                        );
+                    });
+                });
             }
         }))
         .child(Button::new("logs-clear-all", ch("清空显示与缓存", "Clear Logs")).on_click({

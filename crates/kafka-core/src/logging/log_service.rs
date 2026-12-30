@@ -125,25 +125,32 @@ pub fn init_tracing_with_file(data_dir: &std::path::Path) -> (LogService, broadc
 
     #[derive(Clone)]
     struct FileMakeWriter(Option<Arc<Mutex<std::fs::File>>>);
-    struct FileWriter(Arc<Mutex<std::fs::File>>);
+    struct FileWriter(Option<Arc<Mutex<std::fs::File>>>);
 
     impl std::io::Write for FileWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().map_err(|_| std::io::Error::other("lock"))?.write(buf)
+            match &self.0 {
+                Some(arc) => arc.lock().map_err(|_| std::io::Error::other("lock"))?.write(buf),
+                None => Ok(buf.len()),
+            }
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            self.0.lock().map_err(|_| std::io::Error::other("lock"))?.flush()
+            match &self.0 {
+                Some(arc) => arc.lock().map_err(|_| std::io::Error::other("lock"))?.flush(),
+                None => Ok(()),
+            }
         }
     }
 
     impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileMakeWriter {
         type Writer = FileWriter;
         fn make_writer(&'a self) -> Self::Writer {
-            if let Some(ref arc) = self.0 {
-                FileWriter(Arc::clone(arc))
-            } else {
-                let tmp = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("kafka-client-app.log")).unwrap();
-                FileWriter(Arc::new(Mutex::new(tmp)))
+            match &self.0 {
+                Some(arc) => FileWriter(Some(Arc::clone(arc))),
+                None => {
+                    let tmp = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("kafka-client-app.log")).ok();
+                    FileWriter(tmp.map(|f| Arc::new(Mutex::new(f))))
+                }
             }
         }
     }

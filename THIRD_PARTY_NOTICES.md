@@ -91,7 +91,7 @@
 
 ## 三、其他 Rust 传递依赖
 
-通过 Cargo 构建时链接的其他 Rust crates（`tokio`, `serde`, `serde_json`, `chrono`, `csv`, `regex`, `base64`, `uuid`, `tracing`, `tracing-subscriber`, `futures`, `rfd` 等及其传递依赖）采用宽松的 MIT / Apache-2.0 / BSD-2-Clause / BSD-3-Clause / ISC / Zlib / Unicode 等许可证。具体版本清单记录在仓库 `Cargo.lock` 中，各 crate 的许可与版权信息见各自 crates.io 及代码仓库页面。
+通过 Cargo 构建时链接的其他 Rust crates（`tokio`, `serde`, `serde_json`, `chrono`, `csv`, `regex`, `base64`, `uuid`, `tracing`, `tracing-subscriber`, `futures` 等及其传递依赖）采用宽松的 MIT / Apache-2.0 / BSD-2-Clause / BSD-3-Clause / ISC / Zlib / Unicode 等许可证。具体版本清单记录在仓库 `Cargo.lock` 中，各 crate 的许可与版权信息见各自 crates.io 及代码仓库页面。
 
 ---
 

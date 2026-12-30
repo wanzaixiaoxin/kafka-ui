@@ -281,6 +281,7 @@ impl KafkaCore {
         let tag_key = tag.to_string();
         let tag_for_events = tag.to_string();
         tokio::task::spawn_blocking(move || {
+            let run = |events_tx: &broadcast::Sender<CoreEvent>| {
             let fetch_opts = Self::make_export_fetch_opts(&opts);
             let fetch_result = {
                 let mut svc_guard = svc.blocking_write();
@@ -329,6 +330,18 @@ impl KafkaCore {
                     }));
                 }
             }
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&events_tx)));
+            if outcome.is_err() {
+                let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                    tag: tag_for_events.clone(),
+                    status: "error".into(),
+                    current: 0,
+                    total: 0,
+                    percent: 0.0,
+                    error: Some("导出任务内部异常终止".into()),
+                }));
+            }
             cancel_flags.blocking_write().remove(&tag_key);
         });
         Ok(())
@@ -356,7 +369,7 @@ impl KafkaCore {
             partition: opts.partition,
             offset: opts.offset_start.clone(),
             from_beginning: Some(opts.offset_start.is_none()),
-            limit: Some(opts.max_count),
+            limit: Some(opts.max_count.clamp(1, 200_000)),
             offset_end: opts.offset_end.clone(),
             key_filter: None,
             value_filter: None,

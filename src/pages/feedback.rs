@@ -182,13 +182,27 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                         }))
                         .child(Button::new("fb-save-log-only", ch("导出日志报告文件…", "Export Log Report File...")).on_click(move |_, _, cx| {
                             v_save_log.update(cx, |v, cx| {
-                                if let Some(path) = rfd::FileDialog::new().set_file_name("kafka-feedback-logs.log").save_file() {
-                                    let logs = collect_logs(&v.core, &v.fb_log_level, 5000);
-                                    match save_log_report(&path, &logs) {
-                                        Ok(()) => v.toast(cx, format!("{}: {}", ch("日志报告已保存", "Log report saved"), path.display()), Severity::Success),
-                                        Err(e) => v.toast(cx, e, Severity::Danger),
-                                    }
-                                }
+                                let logs = collect_logs(&v.core, &v.fb_log_level, 5000);
+                                v.prompt_save_path(cx, "kafka-feedback-logs.log", move |v, path_str, cx| {
+                                    let content = logs.clone();
+                                    let path_show = path_str.clone();
+                                    v.spawn_bg(
+                                        cx,
+                                        async move {
+                                            tokio::task::spawn_blocking(move || {
+                                                save_log_report(std::path::Path::new(&path_str), &content)
+                                            })
+                                            .await
+                                            .map_err(|e| e.to_string())?
+                                        },
+                                        move |view, res, cx| {
+                                            match res {
+                                                Ok(()) => view.toast(cx, format!("{}: {}", ch("日志报告已保存", "Log report saved"), path_show), Severity::Success),
+                                                Err(e) => view.toast(cx, e, Severity::Danger),
+                                            }
+                                        },
+                                    );
+                                });
                             });
                         })),
                 ),

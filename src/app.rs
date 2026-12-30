@@ -643,6 +643,36 @@ impl KafkaApp {
         });
     }
 
+    pub(crate) fn prompt_save_path<F>(&mut self, cx: &mut Context<Self>, default_name: &str, on_selected: F)
+    where
+        F: FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    {
+        let dir = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .map(|h| h.join("Downloads"))
+            .filter(|d| d.exists())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(std::env::temp_dir);
+        let rx = cx.prompt_for_new_path(&dir, Some(default_name));
+        self.spawn_bg(
+            cx,
+            async move {
+                match rx.await {
+                    Ok(Ok(Some(path))) => {
+                        let s = path.to_string_lossy().to_string();
+                        if s.trim().is_empty() { None } else { Some(s) }
+                    }
+                    _ => None,
+                }
+            },
+            move |view, path_opt, cx| {
+                if let Some(p) = path_opt {
+                    on_selected(view, p, cx);
+                }
+            },
+        );
+    }
+
     pub(crate) fn set_input(&self, entity: &Entity<TextInput>, text: &str, cx: &mut Context<Self>) {
         entity.update(cx, |t, cx| t.set_text(text.to_string(), cx));
     }

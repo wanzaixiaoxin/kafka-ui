@@ -61,8 +61,13 @@ if (-not $vcDll -and (Test-Path "C:\Windows\System32\vcruntime140.dll")) {
 }
 if ($vcDll -and (Test-Path $vcDll)) {
     Copy-Item $vcDll $dist -Force
-    Copy-Item $vcDll (Join-Path $root "target\debug\") -Force -ErrorAction SilentlyContinue
-    Copy-Item $vcDll (Join-Path $root "target\release\") -Force -ErrorAction SilentlyContinue
+    foreach ($extraDir in @("target\debug\", "target\release\")) {
+        try {
+            Copy-Item $vcDll (Join-Path $root $extraDir) -Force -ErrorAction Stop
+        } catch {
+            Write-Host "Skipped $extraDir runtime copy (file in use by a running process)" -ForegroundColor Yellow
+        }
+    }
     Write-Host "Bundled vcruntime140.dll" -ForegroundColor Green
 } else {
     Write-Warning "Could not locate vcruntime140.dll to bundle."

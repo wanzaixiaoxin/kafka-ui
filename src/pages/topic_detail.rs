@@ -528,19 +528,38 @@ fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Enti
     (query_row, adv_panel)
 }
 
-pub fn export_messages_jsonl(app: &KafkaApp, cx: &mut Context<KafkaApp>, messages: &[ConsumedMessage]) {
-    if let Some(path) = rfd::FileDialog::new().set_file_name("messages.jsonl").save_file() {
-        let mut lines = String::new();
-        for m in messages {
-            if let Ok(line) = serde_json::to_string(m) {
-                lines.push_str(&line);
-                lines.push('\n');
-            }
-        }
-        let toaster = app.toaster.clone();
-        match std::fs::write(&path, lines) {
-            Ok(()) => { toaster.update(cx, |t, cx| { t.push(ely_core::feedback::Toast::new(format!("已导出 {} 条消息到 {}", messages.len(), path.display())), cx); }); }
-            Err(e) => { toaster.update(cx, |t, cx| { t.push(ely_core::feedback::Toast::new(format!("导出失败: {e}")), cx); }); }
-        };
+pub fn export_messages_jsonl(app: &mut KafkaApp, cx: &mut Context<KafkaApp>, messages: &[ConsumedMessage]) {
+    if messages.is_empty() {
+        return;
     }
+    let msgs = messages.to_vec();
+    app.prompt_save_path(cx, "messages.jsonl", move |v, path_str, cx| {
+        let msgs_c = msgs.clone();
+        v.spawn_bg(
+            cx,
+            async move {
+                tokio::task::spawn_blocking(move || -> Result<usize, String> {
+                    use std::io::Write;
+                    let file = std::fs::File::create(&path_str).map_err(|e| format!("{path_str}: {e}"))?;
+                    let mut w = std::io::BufWriter::new(file);
+                    let mut n = 0usize;
+                    for m in &msgs_c {
+                        let line = serde_json::to_string(m).map_err(|e| e.to_string())?;
+                        writeln!(w, "{line}").map_err(|e| e.to_string())?;
+                        n += 1;
+                    }
+                    w.flush().map_err(|e| e.to_string())?;
+                    Ok(n)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            move |view, res, cx| {
+                match res {
+                    Ok(n) => view.toast(cx, format!("{} {} {}", ch("已导出", "Exported"), n, ch("条消息", "messages")), Severity::Success),
+                    Err(e) => view.toast(cx, format!("{}: {e}", ch("导出失败", "Export failed")), Severity::Danger),
+                }
+            },
+        );
+    });
 }

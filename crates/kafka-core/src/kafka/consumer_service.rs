@@ -110,7 +110,7 @@ impl ConsumerService {
         opts: &FetchMessagesOptions,
     ) -> Result<Vec<ConsumedMessage>, String> {
         let topic = opts.topic.clone();
-        let limit = opts.limit.unwrap_or(50).max(1) as usize;
+        let limit = opts.limit.unwrap_or(50).clamp(1, 200_000) as usize;
         let from_beginning = opts.from_beginning.unwrap_or(false);
         let use_regex = opts.regex_filter.unwrap_or(false);
 
@@ -169,11 +169,11 @@ impl ConsumerService {
                 .map_err(|e| format!("[步骤2失败] 获取分区 {pid} 水位失败: {e}"))?;
             high_map.insert(pid, high);
             let start = if let Some(ref off) = opts.offset {
-                off.parse::<i64>().unwrap_or(low)
+                off.parse::<i64>().map(|v| v.clamp(low, high.max(low))).unwrap_or(low)
             } else if from_beginning || has_filter || opts.start_timestamp.is_some() {
                 low
             } else {
-                (high - limit as i64).max(low)
+                high.saturating_sub(limit as i64).max(low)
             };
             let effective_high = if let Some(ref end_str) = opts.offset_end {
                 end_str.parse::<i64>().unwrap_or(high).min(high).max(start)
@@ -181,7 +181,7 @@ impl ConsumerService {
                 high
             };
             if effective_high > start {
-                total_expected += effective_high - start;
+                total_expected = total_expected.saturating_add(effective_high - start);
             }
             offsets.push((pid, start, effective_high));
         }
@@ -190,7 +190,7 @@ impl ConsumerService {
             return Ok(vec![]);
         }
 
-        let mut collected: Vec<ConsumedMessage> = Vec::with_capacity(limit.min(total_expected as usize));
+        let mut collected: Vec<ConsumedMessage> = Vec::with_capacity(limit.min(total_expected.max(0) as usize).min(10_000));
         let mut last_error: Option<String> = None;
         let original_bootstrap = conn.brokers.join(",");
         let mut attempts: Vec<(String, Option<Arc<BaseConsumer<DefaultConsumerContext>>>)> = Vec::new();
