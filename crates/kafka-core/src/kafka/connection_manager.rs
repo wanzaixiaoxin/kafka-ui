@@ -82,7 +82,6 @@ pub fn build_base_config(conn: &ConnectionRecord) -> ClientConfig {
     config
         .set("bootstrap.servers", &conn.brokers.join(","))
         .set("client.id", if conn.client_id.is_empty() { "kafka-client" } else { &conn.client_id })
-        .set("log_level", "4")
         .set("socket.timeout.ms", "20000")
         .set("socket.connection.setup.timeout.ms", "10000")
         .set("api.version.request.timeout.ms", "10000")
@@ -90,6 +89,7 @@ pub fn build_base_config(conn: &ConnectionRecord) -> ClientConfig {
         .set("metadata.max.age.ms", "30000")
         .set("topic.metadata.refresh.interval.ms", "30000")
         .set("metadata.request.timeout.ms", "10000");
+    config.set_log_level(rdkafka::config::RDKafkaLogLevel::Warning);
     apply_security_config(conn, &mut config);
     config
 }

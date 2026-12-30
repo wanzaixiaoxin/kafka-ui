@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::kafka::cluster_service::{self, ClusterOverview};
 use crate::kafka::connection_manager::{ConnectionManager, ConnectionTestResult};
-use crate::kafka::consumer_service::{ConsumerService, ConsumedMessage, FetchMessagesOptions};
+use crate::kafka::consumer_service::{self, ConsumedMessage, FetchMessagesOptions};
 use crate::kafka::export_service::{self, ExportOptions, ExportProgress};
 use crate::kafka::group_service::{self, ConsumerGroupDetail, ConsumerGroupInfo};
 use crate::kafka::ops_service::{self, AclEntryInfo, ClusterAdminInfo};
@@ -23,7 +23,6 @@ pub struct KafkaCore {
     pub store: RwLock<ConnectionStore>,
     pub log_service: LogService,
     pub conn_mgr: Arc<RwLock<ConnectionManager>>,
-    pub consumer_svc: Arc<RwLock<ConsumerService>>,
     pub cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
     pub events_tx: broadcast::Sender<CoreEvent>,
     pub data_dir: PathBuf,
@@ -37,7 +36,6 @@ impl KafkaCore {
             store: RwLock::new(store),
             log_service,
             conn_mgr: Arc::new(RwLock::new(ConnectionManager::new())),
-            consumer_svc: Arc::new(RwLock::new(ConsumerService::new())),
             cancel_flags: Arc::new(RwLock::new(HashMap::new())),
             events_tx,
             data_dir,
@@ -77,7 +75,6 @@ impl KafkaCore {
     }
 
     pub async fn shutdown(&self) {
-        self.consumer_svc.write().await.clear_fetch_cache();
         self.conn_mgr.write().await.close_all();
     }
 
@@ -94,7 +91,6 @@ impl KafkaCore {
                 mgr.disconnect(&conn.id);
             }
         }
-        self.consumer_svc.write().await.clear_fetch_cache();
         tracing::info!(name = %conn.name, brokers = conn.brokers.len(), "Saving connection profile");
         let saved = self.store.write().await.save_connection(conn);
         let _ = self.events_tx.send(CoreEvent::ConnectionChanged(saved.id.clone()));
@@ -103,7 +99,6 @@ impl KafkaCore {
 
     pub async fn remove_connection(&self, id: &str) -> Result<(), String> {
         self.conn_mgr.write().await.disconnect(id);
-        self.consumer_svc.write().await.clear_fetch_cache();
         self.store.write().await.remove(id);
         let _ = self.events_tx.send(CoreEvent::ConnectionChanged(id.to_string()));
         Ok(())
@@ -211,16 +206,10 @@ impl KafkaCore {
 
     pub async fn fetch_messages(&self, conn_id: &str, opts: FetchMessagesOptions) -> Result<Vec<ConsumedMessage>, String> {
         let (conn, admin) = self.admin_for(conn_id).await?;
-        let svc = Arc::clone(&self.consumer_svc);
-        tokio::task::spawn_blocking(move || {
-            let mut svc = svc.blocking_write();
-            svc.fetch_messages(&conn, &admin, &opts)
-        })
-        .await
-        .map_err(|e| format!("Join error: {e}"))?
+        tokio::task::spawn_blocking(move || consumer_service::fetch_messages(&conn, &admin, &opts))
+            .await
+            .map_err(|e| format!("Join error: {e}"))?
     }
-
-    // ---- 消费者组 ----
 
     pub async fn list_groups(&self, conn_id: &str) -> Result<Vec<ConsumerGroupInfo>, String> {
         let (_, admin) = self.admin_for(conn_id).await?;
@@ -275,7 +264,6 @@ impl KafkaCore {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flags.write().await.insert(tag.to_string(), Arc::clone(&cancel));
 
-        let svc = Arc::clone(&self.consumer_svc);
         let events_tx = self.events_tx.clone();
         let cancel_flags = Arc::clone(&self.cancel_flags);
         let tag_key = tag.to_string();
@@ -283,11 +271,23 @@ impl KafkaCore {
         tokio::task::spawn_blocking(move || {
             let run = |events_tx: &broadcast::Sender<CoreEvent>| {
             let fetch_opts = Self::make_export_fetch_opts(&opts);
-            let fetch_result = {
-                let mut svc_guard = svc.blocking_write();
-                svc_guard.fetch_messages(&conn, &admin, &fetch_opts)
-            };
+            let fetch_result = consumer_service::fetch_messages(&conn, &admin, &fetch_opts);
             match fetch_result {
+                Ok(messages) if messages.is_empty() => {
+                    let msg = format!(
+                        "目标 Topic「{}」在所选位点范围内没有可导出的日志记录（未写入文件、未改动已有文件）。请确认 Topic 是否有数据，或调整起始位置方式。",
+                        opts.topic
+                    );
+                    tracing::warn!(topic = %opts.topic, path = %opts.save_path, "Export aborted: zero records in selected log range");
+                    let _ = events_tx.send(CoreEvent::ExportProgress(ExportProgress {
+                        tag: tag_for_events.clone(),
+                        status: "error".into(),
+                        current: 0,
+                        total: 0,
+                        percent: 0.0,
+                        error: Some(msg),
+                    }));
+                }
                 Ok(messages) => {
                     match export_service::write_export_file(
                         &events_tx,
@@ -364,11 +364,12 @@ impl KafkaCore {
     }
 
     pub fn make_export_fetch_opts(opts: &ExportOptions) -> FetchMessagesOptions {
+        let from_beginning = opts.from_beginning.unwrap_or(opts.offset_start.is_none());
         FetchMessagesOptions {
             topic: opts.topic.clone(),
             partition: opts.partition,
             offset: opts.offset_start.clone(),
-            from_beginning: Some(opts.offset_start.is_none()),
+            from_beginning: Some(from_beginning),
             limit: Some(opts.max_count.clamp(1, 200_000)),
             offset_end: opts.offset_end.clone(),
             key_filter: None,

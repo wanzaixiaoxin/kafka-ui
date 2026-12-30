@@ -62,7 +62,7 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 | `kafka/connection_manager.rs` | `ClientConfig` 构建（SSL/SASL/证书/自定义 properties 覆盖）与 Admin 客户端缓存池 |
 | `kafka/cluster_service.rs` | 集群概览（Broker、Leader 分布、欠复制/离线分区统计） |
 | `kafka/topic_service.rs` | Topic 列表/详情/水位/新建与 `describe_configs` 只读配置查询 |
-| `kafka/consumer_service.rs` | 基于 `fetch_messages` 的短时消息浏览拉取（过滤/时间戳/事务隔离/Base64 容错，缓存 fetch consumer） |
+| `kafka/consumer_service.rs` | 纯函数式只读日志直读 `fetch_messages`（不带 `group.id`，FFI `rd_kafka_consume_start_queue`/`consume_batch_queue` 按分区数值位点区间读取；禁用 auto commit 与 offset store；不缓存消费客户端、不注册消费组） |
 | `kafka/group_service.rs` | 组列表/详情（优先走 `describe_group_admin` 获取 Coordinator 与成员分配、失败回退 `fetch_group_list`；`committed_offsets` 免 assign 查询 + 16 并发水位计算 Lag，只读） |
 | `kafka/ops_service.rs` | 只读运维查询：`DescribeCluster` / `DescribeAcls` / `DescribeConsumerGroups` 通过 `admin.inner().native_ptr()` 调 `rdkafka::bindings` C API（自建独立 `rd_kafka_queue_new` 队列用 `rd_kafka_queue_poll` 轮询，所有句柄用 RAII Guard 释放，Filter 与 AclBinding 同类型故用 `rd_kafka_AclBinding_destroy`），及纯函数 `evaluate_access` 权限判定 |
 | `kafka/export_service.rs` | JSONL/CSV 消息文件导出与取消标志（支持 Base64 字段） |
@@ -70,6 +70,7 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 
 ## 数据安全与凭据约束
 
+- **日志直读约定**：消息浏览与导出共用 `consumer_service::fetch_messages`（每次新建不带 `group.id` 的客户端，用 `rd_kafka_consume_start_queue` 队列直读数值位点区间，结束后 `consume_stop` 并 RAII 释放队列/Topic/消息）。注意：`BaseConsumer::assign()` 在无 `group.id` 时 librdkafka 会报 `Local: Unknown group`，而数值位点的 `consume_start_queue` 不经过组状态机（仅 `OFFSET_STORED` 存储位点才要求 `group.id`），切勿改回 `assign()` 或共享消费者缓存。空拉取时 `start_export` 必须返回 `error` 进度且不调用 `write_export_file`（不生成、不截断文件）。
 - **数据安全定位**：面向日常只读排障，对集群消息与消费位点保持只读；除显式「新建 Topic」外不产生集群写操作（运维页的 ACL/节点配置/权限诊断也全部只读，不增删 ACL、不改配置与位点）。`read_only: bool` 连接开关开启时由后端 `ensure_writable` 拦截新建 Topic。
 - **持久化路径**：`%APPDATA%\kafka-client\data.json`（首次启动自动从旧 `%APPDATA%\com.kafka-client.app\data.json` 复制迁移）。
 - SASL 密码仅在落盘时通过 DPAPI 加密（`ENC1:<base64>`），内存中为明文；反馈日志通过正则脱敏密码与 Token。

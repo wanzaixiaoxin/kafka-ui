@@ -18,6 +18,8 @@ pub struct ExportOptions {
     pub offset_start: Option<String>,
     pub offset_end: Option<String>,
     pub max_count: u32,
+    #[serde(default, rename = "fromBeginning")]
+    pub from_beginning: Option<bool>,
     pub format: String,
     pub save_path: String,
 }
@@ -49,15 +51,17 @@ impl OutputWriter {
     fn write_csv(&mut self, cm: &ConsumedMessage) -> Result<(), String> {
         if let OutputWriter::Csv(ref mut w) = self {
             w.write_record([
-                &cm.topic,
+                cm.topic.as_str(),
                 &cm.partition.to_string(),
                 &cm.offset,
                 cm.key.as_deref().unwrap_or(""),
-                &cm.value,
+                cm.value.as_str(),
                 &cm.timestamp.to_string(),
                 &cm.headers.as_ref()
                     .map(|h| serde_json::to_string(h).unwrap_or_default())
                     .unwrap_or_default(),
+                cm.value_base64.as_deref().unwrap_or(""),
+                cm.key_base64.as_deref().unwrap_or(""),
             ])
             .map_err(|e| format!("CSV 写入失败: {e}"))?;
         }
@@ -83,11 +87,18 @@ pub fn write_export_file(
     let total = messages.len() as u64;
     info!(count = total, format = %format, path = %save_path, "Writing export file");
 
+    if format != "csv" && format != "jsonl" {
+        return Err(format!("不支持的导出格式: {format}"));
+    }
     let file = File::create(save_path).map_err(|e| format!("无法创建文件 {}: {e}", save_path))?;
     let mut writer = match format {
         "csv" => OutputWriter::Csv(csv::WriterBuilder::new().has_headers(true).from_writer(file)),
         _ => OutputWriter::Jsonl(BufWriter::new(file)),
     };
+    if let OutputWriter::Csv(ref mut w) = writer {
+        w.write_record(["topic", "partition", "offset", "key", "value", "timestamp", "headers", "value_base64", "key_base64"])
+            .map_err(|e| format!("CSV 表头写入失败: {e}"))?;
+    }
 
     let mut written = 0u64;
     for (i, msg) in messages.iter().enumerate() {
@@ -124,4 +135,55 @@ pub fn write_export_file(
 
     writer.flush()?;
     Ok(written)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{write_export_file, ConsumedMessage};
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn msg(offset: i64) -> ConsumedMessage {
+        ConsumedMessage {
+            topic: "t".into(),
+            partition: 0,
+            offset: offset.to_string(),
+            key: Some("k".into()),
+            value: format!("{{\"id\":{offset}}}"),
+            headers: Some(HashMap::new()),
+            timestamp: 1700000000000 + offset,
+            key_base64: None,
+            value_base64: None,
+        }
+    }
+
+    #[test]
+    fn jsonl_export_writes_exact_row_count() {
+        let dir = std::env::temp_dir().join(format!("kexp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.jsonl");
+        let (tx, _rx) = tokio::sync::broadcast::channel(16);
+        let msgs = vec![msg(1), msg(2), msg(3)];
+        let n = write_export_file(&tx, &msgs, "jsonl", path.to_str().unwrap(), "t", Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(n, 3);
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content.lines().count(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn csv_export_writes_header_and_rows() {
+        let dir = std::env::temp_dir().join(format!("kexp-csv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.csv");
+        let (tx, _rx) = tokio::sync::broadcast::channel(16);
+        let msgs = vec![msg(10), msg(11)];
+        let n = write_export_file(&tx, &msgs, "csv", path.to_str().unwrap(), "t", Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(n, 2);
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content.lines().count(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

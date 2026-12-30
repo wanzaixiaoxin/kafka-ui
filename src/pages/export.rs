@@ -78,9 +78,22 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
         Choice::new("csv", "CSV (.csv)"),
     ])
     .selected(app.ex_format.clone())
+    .size(ely_core::theme::ControlSize::Sm)
     .on_change({
         let v = view.clone();
         move |val, _, cx| v.update(cx, |v, cx| { v.ex_format = val.to_string(); cx.notify(); })
+    });
+
+    let start_sel = Select::new("ex-start-mode", [
+        Choice::new("latest", ch("最新 N 条（默认）", "Latest N (default)")),
+        Choice::new("earliest", ch("从最早保留位点开始", "From log start offset")),
+        Choice::new("offset", ch("从指定起始 Offset", "From specific offset")),
+    ])
+    .selected(app.ex_start_mode.clone())
+    .size(ely_core::theme::ControlSize::Sm)
+    .on_change({
+        let v = view.clone();
+        move |val, _, cx| v.update(cx, |v, cx| { v.ex_start_mode = val.to_string(); cx.notify(); })
     });
 
     let export_card = div()
@@ -96,6 +109,19 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                 .children(topic_picker(&app.ex_topic, &app.topics))
                 .child(div().w(px(210.0)).child(labeled_field(ch("导出格式", "Format"), exp_fmt, cx)))
                 .child(div().w(px(160.0)).child(labeled_field(ch("最大条数", "Max Count"), Input::new(&app.ex_max), cx))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap_3()
+                .child(div().w(px(230.0)).child(labeled_field(ch("起始位置", "Start Position"), start_sel, cx)))
+                .children(if app.ex_start_mode == "offset" {
+                    Some(div().w(px(200.0)).child(labeled_field(ch("起始 Offset", "Start Offset"), Input::new(&app.ex_start_offset), cx)))
+                } else {
+                    None
+                }),
         )
         .child(
             div()
@@ -127,12 +153,24 @@ pub fn render(app: &KafkaApp, cx: &mut Context<KafkaApp>) -> AnyElement {
                             v.toast(cx, ch("请完整填写 Topic、保存路径和有效的导出条数", "Fill topic, save path and valid count"), Severity::Warning);
                             return;
                         }
+                        let mode = v.ex_start_mode.clone();
+                        let start_off = if mode == "offset" {
+                            let t = read_text(&v.ex_start_offset, cx).trim().to_string();
+                            if t.parse::<i64>().is_err() {
+                                v.toast(cx, ch("请填写有效的起始 Offset 整数", "Enter a valid start offset integer"), Severity::Warning);
+                                return;
+                            }
+                            Some(t)
+                        } else {
+                            None
+                        };
                         let opts = ExportOptions {
                             topic,
                             partition: None,
-                            offset_start: None,
+                            offset_start: start_off,
                             offset_end: None,
                             max_count: max_count_raw.clamp(1, 200_000) as u32,
+                            from_beginning: Some(mode == "earliest"),
                             format: v.ex_format.clone(),
                             save_path: path,
                         };

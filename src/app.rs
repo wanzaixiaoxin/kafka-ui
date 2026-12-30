@@ -95,6 +95,8 @@ pub struct ClusterTab {
     pub group_detail: Option<ConsumerGroupDetail>,
     pub group_detail_tab: String,
     pub ex_topic_text: String,
+    pub ex_start_mode: String,
+    pub ex_offset_text: String,
     pub ex_progress: Option<ExportProgress>,
     pub ex_running: bool,
     pub gd_lag_filter: String,
@@ -142,6 +144,8 @@ impl ClusterTab {
             group_detail: None,
             group_detail_tab: "offsets".to_string(),
             ex_topic_text: String::new(),
+            ex_start_mode: "latest".to_string(),
+            ex_offset_text: String::new(),
             ex_progress: None,
             ex_running: false,
             gd_lag_filter: "all".to_string(),
@@ -281,6 +285,8 @@ pub struct KafkaApp {
     pub(crate) ex_topic: Entity<TextInput>,
     pub(crate) ex_max: Entity<TextInput>,
     pub(crate) ex_path: Entity<TextInput>,
+    pub(crate) ex_start_offset: Entity<TextInput>,
+    pub(crate) ex_start_mode: String,
     pub(crate) ex_format: String,
     pub(crate) ex_progress: Option<ExportProgress>,
     pub(crate) ex_running: bool,
@@ -521,6 +527,8 @@ impl KafkaApp {
                 e
             },
             ex_path: make_input(window, cx, "保存路径，如 C:\\export.jsonl", None),
+            ex_start_offset: make_input(window, cx, "起始 Offset 数值", None),
+            ex_start_mode: "latest".to_string(),
             ex_format: "jsonl".to_string(),
             ex_progress: None,
             ex_running: false,
@@ -964,6 +972,8 @@ impl KafkaApp {
         tab.group_detail = self.group_detail.clone();
         tab.group_detail_tab = self.group_detail_tab.clone();
         tab.ex_topic_text = ex_text;
+        tab.ex_start_mode = self.ex_start_mode.clone();
+        tab.ex_offset_text = self.ex_start_offset.read(cx).text().to_string();
         tab.ex_progress = self.ex_progress.clone();
         tab.ex_running = self.ex_running;
         tab.gd_lag_filter = self.gd_lag_filter.clone();
@@ -1045,6 +1055,8 @@ impl KafkaApp {
         self.set_input(&self.topic_search, &t.topic_search_text, cx);
         self.set_input(&self.group_search, &t.group_search_text, cx);
         self.set_input(&self.ex_topic, &t.ex_topic_text, cx);
+        self.ex_start_mode = t.ex_start_mode.clone();
+        self.set_input(&self.ex_start_offset, &t.ex_offset_text, cx);
         self.set_input(&self.msg_local_search, &t.msg_local_text, cx);
         self.set_input(&self.ops_broker_search, &t.ops_broker_search_text, cx);
         self.set_input(&self.ops_acl_search, &t.ops_acl_search_text, cx);
