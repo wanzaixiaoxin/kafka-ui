@@ -7,11 +7,106 @@ use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement, 
 
 use kafka_core::kafka::consumer_service::{ConsumedMessage, FetchMessagesOptions};
 
-use crate::app::KafkaApp;
+use crate::app::{KafkaApp, Page};
 use crate::datatable::{cmp_num_str, cmp_text, render_compact_pager, render_paged_table, ColWidth, Column};
 use crate::i18n::ch;
 use crate::ui_helpers::{labeled_field, muted_hint, parse_timestamp_ms, section_card, short_text};
 use super::page_scroll;
+
+fn local_filter_matches(m: &ConsumedMessage, q_lower: &str) -> bool {
+    m.value.to_lowercase().contains(q_lower)
+        || m.key.as_deref().unwrap_or("").to_lowercase().contains(q_lower)
+        || m.offset.contains(q_lower)
+        || m.topic.to_lowercase().contains(q_lower)
+        || m.headers.as_ref().map(|h| h.iter().any(|(k, v)| k.to_lowercase().contains(q_lower) || v.to_lowercase().contains(q_lower))).unwrap_or(false)
+}
+
+impl KafkaApp {
+    pub(crate) fn start_message_fetch(&mut self, cx: &mut Context<Self>, topic_name: &str) {
+        let off_t = read_text(&self.td_fetch_offset, cx);
+        let end_t = read_text(&self.td_fetch_end, cx);
+        let lim_t = read_text(&self.td_fetch_limit, cx);
+        let key_t = read_text(&self.td_fetch_key, cx);
+        let val_t = read_text(&self.td_fetch_val, cx);
+        let ts_t = read_text(&self.td_fetch_ts, cx);
+        let part_str = self.td_part_sel.clone();
+
+        let ts_ms = if ts_t.trim().is_empty() {
+            None
+        } else {
+            match parse_timestamp_ms(&ts_t) {
+                Some(x) => Some(x),
+                None => {
+                    self.toast(cx, ch("起始时间格式无效", "Invalid start time"), Severity::Warning);
+                    return;
+                }
+            }
+        };
+        let limit = opt_i64(&lim_t).unwrap_or(50).clamp(1, 100_000) as u32;
+        let opts = FetchMessagesOptions {
+            topic: topic_name.to_string(),
+            partition: if part_str == "all" { None } else { opt_i32(&part_str) },
+            offset: if off_t.trim().is_empty() { None } else { Some(off_t.trim().to_string()) },
+            from_beginning: Some(self.td_from_beginning),
+            limit: Some(limit),
+            offset_end: if end_t.trim().is_empty() { None } else { Some(end_t.trim().to_string()) },
+            key_filter: if key_t.trim().is_empty() { None } else { Some(key_t) },
+            value_filter: if val_t.trim().is_empty() { None } else { Some(val_t) },
+            regex_filter: Some(self.td_regex),
+            start_timestamp: ts_ms,
+            read_committed: Some(self.td_read_committed),
+        };
+        let Some(cid) = self.active_conn_id.clone() else {
+            self.td_loading_msgs = false;
+            self.toast(cx, ch("请先选择激活的连接", "Select an active connection"), Severity::Warning);
+            return;
+        };
+
+        self.td_query_seq = self.td_query_seq.wrapping_add(1);
+        let seq = self.td_query_seq;
+        let token = self.window_token.clone();
+        let cid_check = cid.clone();
+        let topic_check = topic_name.to_string();
+        self.notice = None;
+        self.td_loading_msgs = true;
+        cx.notify();
+
+        let core = self.core.clone();
+        self.spawn_bg(cx, async move { core.fetch_messages(&cid, opts).await }, move |view, res, cx| {
+            if view.td_query_seq != seq
+                || view.window_token != token
+                || view.active_conn_id.as_deref() != Some(cid_check.as_str())
+                || !matches!(&view.page, Page::TopicDetail(name) if name == &topic_check)
+            {
+                return;
+            }
+            view.td_loading_msgs = false;
+            match res {
+                Ok(msgs) => {
+                    let loaded_n = msgs.len();
+                    let q = view.msg_local_search_text.trim().to_lowercase();
+                    let matched_n = if q.is_empty() { loaded_n } else { msgs.iter().filter(|m| local_filter_matches(m, &q)).count() };
+                    view.td_messages = msgs;
+                    view.tv_reset_page("td_msgs");
+                    if matched_n == loaded_n {
+                        view.toast(cx, format!("{} {} {}", ch("查询完成，获取", "Loaded"), loaded_n, ch("条消息", "messages")), Severity::Success);
+                    } else {
+                        view.toast(
+                            cx,
+                            format!("{} {} · {} {} {}", ch("拉取到", "Fetched"), loaded_n, ch("本地匹配", "local match"), matched_n, ch("条（点击「清除本地筛选」可查看全部）", "shown (Clear local filter to see all)")),
+                            Severity::Warning,
+                        );
+                    }
+                }
+                Err(e) => {
+                    view.notice = Some((true, e.clone()));
+                    view.toast(cx, short_text(&e, 120), Severity::Danger);
+                }
+            }
+            cx.notify();
+        });
+    }
+}
 
 pub fn read_text(entity: &Entity<ely_core::forms::TextInput>, cx: &gpui::App) -> String {
     entity.read(cx).text().to_string()
@@ -90,7 +185,10 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .child(tab_btn("td-tab-cfgs", "configs", ch("Topic 配置", "Configs")))
                 .child(
                     Button::new("td-reload", ch("刷新", "Refresh")).size(ControlSize::Sm).on_click(move |_, _, cx| {
-                        v_reload.update(cx, |v, cx| v.open_topic_detail(&t_reload, cx));
+                        v_reload.update(cx, |v, cx| {
+                            v.load_topic_meta(&t_reload, cx);
+                            v.start_message_fetch(cx, &t_reload);
+                        });
                     }),
                 ),
         );
@@ -197,13 +295,7 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 app.td_messages.clone()
             } else {
                 let q = app.msg_local_search_text.to_lowercase();
-                app.td_messages.iter().filter(|m| {
-                    m.value.to_lowercase().contains(&q)
-                        || m.key.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                        || m.offset.contains(&q)
-                        || m.topic.to_lowercase().contains(&q)
-                        || m.headers.as_ref().map(|h| h.iter().any(|(k, v)| k.to_lowercase().contains(&q) || v.to_lowercase().contains(&q))).unwrap_or(false)
-                }).cloned().collect()
+                app.td_messages.iter().filter(|m| local_filter_matches(m, &q)).cloned().collect()
             };
             let (sb, sd) = app.tv_sort("td_msgs", "timestamp", true);
             filtered.sort_by(|a, b| {
@@ -252,20 +344,42 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
 
             let (query_row, adv_panel) = build_query_form(app, cx, view.clone(), topic_name);
 
+            let filter_active = !app.msg_local_search_text.trim().is_empty();
+            let stats_left = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).child(ch("消息列表", "Messages")))
+                .child(muted_hint(format!("{} {} · {} {} 条", ch("已加载", "Loaded"), total_loaded, ch("本地匹配", "Matched"), total_filtered), cx));
+            let stats_left = if filter_active {
+                let v_clear = view.clone();
+                stats_left
+                    .child(Badge::new(ch("本地筛选中", "Filter active")).tone(Tone::Warning))
+                    .child(
+                        Button::new("td-clear-local-filter", ch("清除本地筛选", "Clear local filter"))
+                            .variant(ButtonVariant::Link)
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                v_clear.update(cx, |v, cx| {
+                                    v.set_input(&v.msg_local_search, "", cx);
+                                    v.msg_local_search_text = String::new();
+                                    v.tv_reset_page("td_msgs");
+                                    cx.notify();
+                                });
+                            }),
+                    )
+            } else {
+                stats_left
+            };
+
             let list_toolbar = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).child(ch("消息列表", "Messages")))
-                        .child(muted_hint(format!("{} {} · {} {} {}", ch("已加载", "Loaded"), total_loaded, ch("本地匹配", "Matched"), total_filtered, ch("条（即时搜索 Key/Value/Headers）", "messages")), cx)),
-                )
+                .child(stats_left)
                 .child(
                     div()
                         .flex()
@@ -290,7 +404,13 @@ pub fn render(topic_name: &str, app: &KafkaApp, cx: &mut Context<KafkaApp>) -> A
                 .child(query_row)
                 .child(list_toolbar)
                 .children(adv_panel)
-                .child(render_paged_table(app, cx, "td_msgs", msg_cols, rows, total_filtered, &sb, sd, ch("暂无匹配消息（可调整查询条件或本地搜索词）", "No matching messages (adjust query or local search)")));
+                .child(render_paged_table(app, cx, "td_msgs", msg_cols, rows, total_filtered, &sb, sd, if app.td_loading_msgs {
+                    ch("正在拉取消息，请稍候…", "Loading messages...")
+                } else if filter_active && total_loaded > 0 {
+                    ch("本地筛选词没有匹配当前已加载消息，点击上方「清除本地筛选」即可查看", "Local filter matched none of the loaded messages; click Clear local filter")
+                } else {
+                    ch("当前条件下暂无消息，可调整分区或 Offset 后点击「查询消息」", "No messages for current query options; adjust partition or offset and click Query")
+                }));
 
             root = root.child(msg_card);
         }
@@ -332,54 +452,7 @@ fn build_query_form(app: &KafkaApp, cx: &mut Context<KafkaApp>, view: gpui::Enti
         .size(ControlSize::Sm)
         .loading(app.td_loading_msgs)
         .on_click(move |_, _, cx| {
-            v_fetch.update(cx, |v, cx| {
-                v.notice = None;
-                let off_t = read_text(&v.td_fetch_offset, cx);
-                let end_t = read_text(&v.td_fetch_end, cx);
-                let lim_t = read_text(&v.td_fetch_limit, cx);
-                let key_t = read_text(&v.td_fetch_key, cx);
-                let val_t = read_text(&v.td_fetch_val, cx);
-                let ts_t = read_text(&v.td_fetch_ts, cx);
-                let part_str = v.td_part_sel.clone();
-
-                let ts_ms = if ts_t.trim().is_empty() { None } else { match parse_timestamp_ms(&ts_t) { Some(x) => Some(x), None => { v.toast(cx, ch("起始时间格式无效", "Invalid start time"), Severity::Warning); return; } } };
-                let limit = opt_i64(&lim_t).unwrap_or(50).max(1) as u32;
-                let opts = FetchMessagesOptions {
-                    topic: tn_fetch.clone(),
-                    partition: if part_str == "all" { None } else { opt_i32(&part_str) },
-                    offset: if off_t.trim().is_empty() { None } else { Some(off_t.trim().to_string()) },
-                    from_beginning: Some(v.td_from_beginning),
-                    limit: Some(limit),
-                    offset_end: if end_t.trim().is_empty() { None } else { Some(end_t.trim().to_string()) },
-                    key_filter: if key_t.trim().is_empty() { None } else { Some(key_t) },
-                    value_filter: if val_t.trim().is_empty() { None } else { Some(val_t) },
-                    regex_filter: Some(v.td_regex),
-                    start_timestamp: ts_ms,
-                    read_committed: Some(v.td_read_committed),
-                };
-                let Some(cid) = v.active_conn_id.clone() else {
-                    v.td_loading_msgs = false;
-                    v.toast(cx, ch("请先选择激活的连接", "Select an active connection"), Severity::Warning);
-                    return;
-                };
-                v.td_loading_msgs = true;
-                let core = v.core.clone();
-                v.spawn_bg(cx, async move { core.fetch_messages(&cid, opts).await }, |view, res, cx| {
-                    view.td_loading_msgs = false;
-                    match res {
-                        Ok(msgs) => {
-                            view.td_messages = msgs;
-                            view.tv_reset_page("td_msgs");
-                            view.toast(cx, format!("{} {} {}", ch("查询完成，获取", "Loaded"), view.td_messages.len(), ch("条消息", "messages")), Severity::Success);
-                        }
-                        Err(e) => {
-                            view.notice = Some((true, e.clone()));
-                            view.toast(cx, short_text(&e, 120), Severity::Danger);
-                        }
-                    }
-                    cx.notify();
-                });
-            });
+            v_fetch.update(cx, |v, cx| v.start_message_fetch(cx, &tn_fetch));
         });
 
     let adv_btn = {

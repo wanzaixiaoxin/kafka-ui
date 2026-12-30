@@ -42,6 +42,7 @@ GPUI UI（src/，主线程渲染）                 kafka-core（crates/kafka-co
 5. **Select 约束**：`ely-core` 的 `Select::new` 在 `choices` 为空且未 `.disabled(true)` 时会 panic，务必保证非空选项（如全部分区选项恒存在）。
 6. **弹窗关闭**：统一把 `self.modal = ModalState::None` 并 `cx.notify()`。
 7. **统一数据表格**：业务数据表统一用 `src/datatable.rs` 的 `render_paged_table(app, cx, base_id, columns, page_rows, total_items, sort_by, sort_desc, empty_hint)`，排序数据先调 `app.tv_sort(table_id, def_key, def_desc)` 再 `app.page_slice(table_id, items)` 取当前页切片（`table_id` 与 `base_id` 保持一致）。表格状态以 `"{window_token}:{table_id}"` 为键，按集群页签自动隔离。Offset/Lag 等整数列排序必须用 `cmp_num_str`；搜索词或本地筛选变更时调用 `app.tv_reset_page(table_id)` 回到第 1 页。`render_paged_table` 内部已处理单元格 `overflow_hidden` + 省略号裁剪、按 `app.viewport_width` 计算表格精确总宽（避免被长文本 max-content 撑宽挤出操作列）及横向滚动容器；表体**不做内层限高纵向滚动**（直接完整渲染当前页切片交由外层页面滚动，避免半行裁剪、滚动位置残留与嵌套滚动），列表底部保留分页栏；长列表页面（如消息列表）在顶部工具栏用 `render_compact_pager(app, cx, table_id, total_items)` 提供条/页与上下页切换。不要再把 `render_paged_table` 嵌进 `ui_helpers::table_scroll`（后者只接 Ely `Table` 类型）。
+8. **异步查询防覆盖约定**：所有返回 `spawn_bg` 后写回业务数据的回调，必须先校验「请求序号（如 `td_query_seq`/`td_meta_seq`）+ `window_token`（页签 token）+ 当前页面归属（`Page::TopicDetail(name)` 或 `Page::GroupDetail(gid)`）+ `active_conn_id`」全部匹配，任何一项不符直接忽略，杜绝慢查询/乱序响应覆盖新页面或在别的页签弹出误导性 Toast。`open_topic_detail` 必须先清空 `td_messages`、重置本地与远端过滤条件，再自动调用 `start_message_fetch` 拉取新 Topic 数据；「刷新」按钮只调 `load_topic_meta` + `start_message_fetch` 以保留当前过滤条件。
 
 ## 导航与渐进披露约定
 

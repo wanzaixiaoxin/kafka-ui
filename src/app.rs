@@ -246,6 +246,8 @@ pub struct KafkaApp {
     pub(crate) td_messages: Vec<ConsumedMessage>,
     pub(crate) msg_local_search: Entity<TextInput>,
     pub(crate) msg_local_search_text: String,
+    pub(crate) td_query_seq: u64,
+    pub(crate) td_meta_seq: u64,
     pub(crate) gd_lag_filter: String,
 
 
@@ -480,6 +482,8 @@ impl KafkaApp {
             td_messages: Vec::new(),
             msg_local_search: msg_local_search.clone(),
             msg_local_search_text: String::new(),
+            td_query_seq: 0,
+            td_meta_seq: 0,
             gd_lag_filter: "all".to_string(),
 
 
@@ -760,18 +764,42 @@ impl KafkaApp {
         self.conn_menu_open = false;
         self.topic_detail_tab = "messages".to_string();
         self.td_part_sel = "all".to_string();
+        self.td_messages = Vec::new();
+        self.td_loading_msgs = false;
+        self.notice = None;
         self.tv_reset_page("td_msgs");
+        self.set_input(&self.msg_local_search, "", cx);
+        self.msg_local_search_text = String::new();
+        for input in [
+            &self.td_fetch_offset, &self.td_fetch_end, &self.td_fetch_key,
+            &self.td_fetch_val, &self.td_fetch_ts,
+        ] {
+            self.set_input(input, "", cx);
+        }
+        self.set_input(&self.td_fetch_limit, "50", cx);
+        self.td_from_beginning = false;
+        self.td_regex = false;
+        self.td_read_committed = false;
+        self.td_adv_filter_open = false;
         let t = topic.to_string();
         self.page = Page::TopicDetail(t.clone());
         self.topic_detail = None;
         self.topic_offsets = Vec::new();
         self.topic_configs = Vec::new();
+        self.load_topic_meta(&t, cx);
+        self.start_message_fetch(cx, &t);
+    }
+
+    pub(crate) fn load_topic_meta(&mut self, topic: &str, cx: &mut Context<Self>) {
         let Some(cid) = self.active_conn_id.clone() else {
-            self.notice = Some((true, ch("请先选择激活的连接", "Select an active connection first").to_string()));
             return;
         };
+        self.td_meta_seq = self.td_meta_seq.wrapping_add(1);
+        let meta_seq = self.td_meta_seq;
+        let token = self.window_token.clone();
         let core = self.core.clone();
-        let t1 = t.clone();
+        let t1 = topic.to_string();
+        let t_meta_check = topic.to_string();
         let cid_check = cid.clone();
         self.spawn_bg(cx, async move {
             let detail = core.describe_topic(&cid, &t1).await;
@@ -779,7 +807,11 @@ impl KafkaApp {
             let configs = core.topic_configs(&cid, &t1).await;
             (detail, offsets, configs)
         }, move |view, (detail, offsets, configs), cx| {
-            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) {
+            if view.td_meta_seq != meta_seq
+                || view.window_token != token
+                || view.active_conn_id.as_deref() != Some(cid_check.as_str())
+                || !matches!(&view.page, Page::TopicDetail(name) if name == &t_meta_check)
+            {
                 return;
             }
             if let Err(ref e) = detail {
@@ -809,9 +841,11 @@ impl KafkaApp {
     pub(crate) fn load_group_detail_inner(&self, gid: String, filter: Option<String>, cx: &mut Context<Self>) {
         let Some(cid) = self.active_conn_id.clone() else { return; };
         let cid_check = cid.clone();
+        let token = self.window_token.clone();
+        let gid_cb = gid.clone();
         let core = self.core.clone();
         self.spawn_bg(cx, async move { core.describe_group(&cid, &gid, filter).await }, move |view, res, cx| {
-            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) { return; }
+            if view.active_conn_id.as_deref() != Some(cid_check.as_str()) || view.window_token != token || !matches!(&view.page, Page::GroupDetail(g) if g == &gid_cb) { return; }
             match res {
                 Ok(d) => view.group_detail = Some(d),
                 Err(e) => {
@@ -940,6 +974,12 @@ impl KafkaApp {
         self.td_part_sel = t.td_part_sel;
         self.td_messages = t.td_messages;
         self.groups = t.groups;
+        self.td_query_seq = self.td_query_seq.wrapping_add(1);
+        self.td_meta_seq = self.td_meta_seq.wrapping_add(1);
+        if let Page::TopicDetail(ref tn) = self.page {
+            let tn = tn.clone();
+            self.td_messages.retain(|m| m.topic == tn);
+        }
         self.group_search_text = t.group_search_text.clone();
         self.group_detail = t.group_detail;
         self.group_detail_tab = t.group_detail_tab;
